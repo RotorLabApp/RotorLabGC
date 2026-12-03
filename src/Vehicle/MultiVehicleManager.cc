@@ -33,6 +33,7 @@
 #include "QGCLoggingCategory.h"
 
 #include <QtCore/qapplicationstatic.h>
+#include <QtCore/QDateTime>
 #include <QtCore/QTimer>
 #include <QtQml/QQmlEngine>
 
@@ -79,6 +80,9 @@ void MultiVehicleManager::init()
 
     _offlineEditingVehicle = new Vehicle(Vehicle::MAV_AUTOPILOT_TRACK, Vehicle::MAV_TYPE_TRACK, this);
 
+    // G116: connected before any Vehicle exists, so the guard sees each
+    // message first and a refused link never reaches a vehicle.
+    (void) connect(MAVLinkProtocol::instance(), &MAVLinkProtocol::messageReceived, this, &MultiVehicleManager::_guardMessage);
     (void) connect(MAVLinkProtocol::instance(), &MAVLinkProtocol::vehicleHeartbeatInfo, this, &MultiVehicleManager::_vehicleHeartbeatInfo);
 
     _gcsHeartbeatTimer->setInterval(kGCSHeartbeatRateMSecs);
@@ -212,9 +216,19 @@ void MultiVehicleManager::_deleteVehiclePhase1(Vehicle *vehicle)
     }
 
     deselectVehicle(vehicle->id());
+    const bool wasHeld = _sysidGuard.held(vehicle->id());
+    _removedIdentity.insert(vehicle->id(), _sysidGuard.identity(vehicle->id()));
+    _sysidGuard.forgetSysid(vehicle->id());
+    if (wasHeld) {
+        emit sysidDuplicateChanged(vehicle->id(), false, SysidLinkGuard::goneText(vehicle->id()));
+    }
 
-    _setActiveVehicleAvailable(false);
-    _setParameterReadyVehicleAvailable(false);
+    // RotorLab GC (G116): only the active vehicle's removal takes the UI off
+    // it. Removing another aircraft leaves the active vehicle as it is.
+    if (vehicle == _activeVehicle) {
+        _setActiveVehicleAvailable(false);
+        _setParameterReadyVehicleAvailable(false);
+    }
     emit vehicleRemoved(vehicle);
     vehicle->prepareDelete();
 
@@ -247,12 +261,39 @@ void MultiVehicleManager::_deleteVehiclePhase2(Vehicle *vehicle)
     /// Qml has been notified of vehicle about to go away and should be disconnected from it by now.
     /// This means we can now clear the active vehicle property and delete the Vehicle for real.
 
-    Vehicle *newActiveVehicle = nullptr;
-    if (_vehicles->count() > 0) {
-        newActiveVehicle = qobject_cast<Vehicle*>(_vehicles->get(0));
+    // RotorLab GC (G116): the active vehicle stays active while it is still
+    // connected. Only when the removed vehicle was the active one does another
+    // become active; then joystick and RC-override output is held until the
+    // operator confirms it, and SwarmControl names both aircraft.
+    bool activeStillConnected = false;
+    for (int i = 0; _activeVehicle && i < _vehicles->count(); i++) {
+        if (_vehicles->get(i) == _activeVehicle) {
+            activeStillConnected = true;
+            break;
+        }
+    }
+    const bool removedWasActive = (_activeVehicle == vehicle);
+
+    Vehicle *newActiveVehicle = _activeVehicle;
+    if (removedWasActive || !activeStillConnected) {
+        newActiveVehicle = nullptr;
+        if (_vehicles->count() > 0) {
+            newActiveVehicle = qobject_cast<Vehicle*>(_vehicles->get(0));
+        }
     }
 
     _setActiveVehicle(newActiveVehicle);
+    // The same aircraft back under the same system ID (a reconnect inside the
+    // removal's 20 ms) is not another aircraft: no hold.
+    const SysidLinkGuard::Identity removedIdentity = _removedIdentity.take(vehicle->id());
+    const bool sameAircraftBack = newActiveVehicle && newActiveVehicle->id() == vehicle->id()
+                                  && SysidLinkGuard::sameIdentity(removedIdentity, _sysidGuard.identity(vehicle->id()));
+    if (removedWasActive && newActiveVehicle && !sameAircraftBack) {
+        _setManualControlHeld(true);
+        emit activeVehicleReplaced(vehicle->id(), newActiveVehicle);
+    } else if (!_activeVehicle) {
+        _setManualControlHeld(false);
+    }
 
     if (_activeVehicle) {
         _setActiveVehicleAvailable(true);
@@ -267,6 +308,9 @@ void MultiVehicleManager::_deleteVehiclePhase2(Vehicle *vehicle)
 void MultiVehicleManager::setActiveVehicle(Vehicle *vehicle)
 {
     qCDebug(MultiVehicleManagerLog) << Q_FUNC_INFO << vehicle;
+
+    // G116: choosing the active vehicle is the operator's confirmation.
+    _setManualControlHeld(false);
 
     if (vehicle != _activeVehicle) {
         if (_activeVehicle) {
@@ -418,4 +462,180 @@ void MultiVehicleManager::_setParameterReadyVehicleAvailable(bool parametersRead
         _parameterReadyVehicleAvailable = parametersReady;
         parameterReadyVehicleAvailableChanged(parametersReady);
     }
+}
+
+// ---------------------------------------------------------------------------
+// RotorLab GC (G116): two aircraft on one system ID. Detects only: no link or
+// message is ever dropped, refused or delayed here.
+// ---------------------------------------------------------------------------
+
+bool MultiVehicleManager::sysidDuplicate(int sysid) const
+{
+    return _sysidGuard.held(sysid);
+}
+
+QString MultiVehicleManager::sysidDuplicateText(int sysid) const
+{
+    return _sysidGuard.held(sysid) ? _sysidGuard.holdText(sysid) : QString();
+}
+
+void MultiVehicleManager::_updateDuplicate(int sysid)
+{
+    if (!_sysidGuard.updateHold(sysid, QDateTime::currentMSecsSinceEpoch())) {
+        return;
+    }
+    const bool held = _sysidGuard.held(sysid);
+    const QString text = _sysidGuard.holdText(sysid);
+    if (held) {
+        qCWarning(MultiVehicleManagerLog) << text;
+    }
+    emit sysidDuplicateChanged(sysid, held, text);
+}
+
+bool MultiVehicleManager::_isForwardingLink(const LinkInterface *link)
+{
+    if (!link) {
+        return true;
+    }
+    LinkManager *const lm = LinkManager::instance();
+    if ((lm->mavlinkForwardingLink().get() == link) || (lm->mavlinkForwardingSupportLink().get() == link)) {
+        return true;
+    }
+    // By name as well, whatever the link type: QGC names its forwarding links so.
+    const SharedLinkConfigurationPtr config = link->linkConfiguration();
+    if (config) {
+        const QString name = config->name();
+        if (name == QStringLiteral("MAVLink Forwarding Link") || name == QStringLiteral("MAVLink Support Forwarding Link")) {
+            return true;
+        }
+    }
+    return false;
+}
+
+QStringList MultiVehicleManager::sendCommandOnEveryLink(int sysid, int command,
+                                                        float param1, float param2, float param3, float param4,
+                                                        float param5, float param6, float param7)
+{
+    QStringList sentOn;
+    // Only links that carried this aircraft's own messages lately, by the same
+    // limit as the stale check, and never a forwarding link: a bridge to
+    // another station must not carry this command to an aircraft there that
+    // shares the system ID.
+    for (const quintptr key : _sysidGuard.freshLinks(sysid, QDateTime::currentMSecsSinceEpoch(), kEveryLinkFreshMs)) {
+        LinkInterface *const link = qobject_cast<LinkInterface *>(_guardLinks.value(key).data());
+        if (!link || !link->isConnected() || _isForwardingLink(link)) {
+            continue;
+        }
+        mavlink_message_t message{};
+        (void) mavlink_msg_command_long_pack_chan(
+            MAVLinkProtocol::instance()->getSystemId(),
+            MAVLinkProtocol::getComponentId(),
+            link->mavlinkChannel(),
+            &message,
+            sysid,
+            MAV_COMP_ID_AUTOPILOT1,
+            command,
+            0,
+            param1, param2, param3, param4, param5, param6, param7);
+        uint8_t buffer[MAVLINK_MAX_PACKET_LEN];
+        const uint16_t len = mavlink_msg_to_send_buffer(buffer, &message);
+        (void) link->writeBytesThreadSafe(reinterpret_cast<const char *>(buffer), len);
+        sentOn << _sysidGuard.linkName(sysid, key);
+    }
+    return sentOn;
+}
+
+void MultiVehicleManager::_guardMessage(LinkInterface *link, const mavlink_message_t &message)
+{
+    if (!link || message.compid != MAV_COMP_ID_AUTOPILOT1) {
+        return;
+    }
+    const quintptr key = reinterpret_cast<quintptr>(link);
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+
+    if (message.msgid == MAVLINK_MSG_ID_AUTOPILOT_VERSION) {
+        mavlink_autopilot_version_t version{};
+        mavlink_msg_autopilot_version_decode(&message, &version);
+        QByteArray raw(reinterpret_cast<const char *>(version.uid2), sizeof(version.uid2));
+        while (raw.endsWith('\0')) {
+            raw.chop(1);
+        }
+        // Both kinds, kept apart: a MAVLink 1 link carries no uid2 (R1).
+        const QString uid2 = raw.isEmpty() ? QString() : QString::fromLatin1(raw.toHex());
+        const QString uid = (version.uid != 0) ? QStringLiteral("%1").arg(version.uid, 16, 16, QLatin1Char('0')) : QString();
+        _sysidGuard.observeHardwareId(key, message.sysid, uid, uid2);
+        _updateDuplicate(message.sysid);
+        return;
+    }
+    if (message.msgid != MAVLINK_MSG_ID_HEARTBEAT) {
+        return;
+    }
+
+    mavlink_heartbeat_t heartbeat{};
+    mavlink_msg_heartbeat_decode(&message, &heartbeat);
+    switch (heartbeat.type) {
+    case MAV_TYPE_GCS:
+    case MAV_TYPE_ONBOARD_CONTROLLER:
+    case MAV_TYPE_GIMBAL:
+    case MAV_TYPE_ADSB:
+        return;
+    default:
+        break;
+    }
+    const SharedLinkConfigurationPtr config = link->linkConfiguration();
+    if (config && config->isHighLatency()) {
+        // A high latency link carries HIGH_LATENCY2, not a heartbeat stream to compare.
+        return;
+    }
+
+    if (!_guardLinks.contains(key)) {
+        _guardLinks.insert(key, QPointer<QObject>(link));
+        (void) connect(link, &QObject::destroyed, this, [this, key]() {
+            _guardLinks.remove(key);
+            _sysidGuard.forgetLink(key);
+            for (const int sysid : _sysidGuard.sysids()) {
+                _updateDuplicate(sysid);
+            }
+        });
+    }
+
+    const QString linkName = config ? config->name() : QString();
+    _sysidGuard.observeHeartbeat(key, linkName, message.sysid, heartbeat.autopilot, heartbeat.type, now);
+
+    // With the system ID on two or more links, ask each link's autopilot for
+    // its hardware ID (AUTOPILOT_VERSION). With one link nothing extra is sent.
+    if (_sysidGuard.takeIdRequest(key, message.sysid, now)) {
+        mavlink_message_t request{};
+        (void) mavlink_msg_command_long_pack_chan(
+            MAVLinkProtocol::instance()->getSystemId(),
+            MAVLinkProtocol::getComponentId(),
+            link->mavlinkChannel(),
+            &request,
+            message.sysid,
+            MAV_COMP_ID_AUTOPILOT1,
+            MAV_CMD_REQUEST_MESSAGE,
+            0,
+            static_cast<float>(MAVLINK_MSG_ID_AUTOPILOT_VERSION), 0, 0, 0, 0, 0, 0);
+        uint8_t buffer[MAVLINK_MAX_PACKET_LEN];
+        const uint16_t len = mavlink_msg_to_send_buffer(buffer, &request);
+        (void) link->writeBytesThreadSafe(reinterpret_cast<const char *>(buffer), len);
+    }
+    _updateDuplicate(message.sysid);
+}
+
+// ---------------------------------------------------------------------------
+// RotorLab GC (G116): joystick and RC-override output after the active
+// vehicle was moved by a removal.
+// ---------------------------------------------------------------------------
+
+void MultiVehicleManager::_setManualControlHeld(bool held)
+{
+    if (_manualControlHeld.exchange(held) != held) {
+        emit manualControlHeldChanged(held);
+    }
+}
+
+void MultiVehicleManager::confirmActiveVehicle()
+{
+    _setManualControlHeld(false);
 }

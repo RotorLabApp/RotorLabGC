@@ -14,6 +14,8 @@ target_sources(${CMAKE_PROJECT_NAME}
         RemoteIDManager.h
         StandardModes.cc
         StandardModes.h
+        SysidLinkGuard.cc
+        SysidLinkGuard.h
         TerrainProtocolHandler.cc
         TerrainProtocolHandler.h
         TrajectoryPoints.cc

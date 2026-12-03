@@ -215,11 +215,29 @@ Rectangle {
                     }
                     Item { Layout.fillWidth: true; visible: !page.narrow }
                 }
+                // G114: the hint names both keys, and a Device Key is caught
+                // as it is typed, before anything is sent.
+                QGCLabel {
+                    objectName: "licenseSettingsKeyHint"
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    color: _noteColor
+                    text: LicenseManager.keyHintText
+                }
+                QGCLabel {
+                    objectName: "licenseSettingsDeviceKey"
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    color: _warnColor
+                    text: LicenseManager.deviceKeyText
+                    visible: LicenseManager.isDeviceKey(_pending)
+                }
                 RowLayout {
                     Layout.fillWidth: true
                     QGCButton {
                         text: qsTr("Activate")
                         enabled: !LicenseManager.busy && _pending.trim().length > 0
+                                 && !LicenseManager.isDeviceKey(_pending)
                         primary: true
                         onClicked: LicenseManager.activate(_pending)
                     }

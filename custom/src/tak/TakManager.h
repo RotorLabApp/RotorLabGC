@@ -37,6 +37,7 @@
 #include "TakDefaults.h"
 #include "TakPolicy.h"
 #include "fleet/GuidedDispatch.h"
+#include "swarm/SwarmPolicy.h"
 
 class QSettings;
 class QSslSocket;
@@ -50,6 +51,7 @@ class TakManager : public QObject
     friend class TakMarkerTest;
     friend class TakEnrollWireTest;
     friend class FleetEnrollTest;
+    friend class SwarmControlTest;
 
     // --- connection / identity ---
     Q_PROPERTY(QString host            MEMBER _host            NOTIFY configChanged)
@@ -291,6 +293,15 @@ public:
 
     // --- fleet registry ---
     QVariantList fleetModel() const;         ///< rows: {sysid, callsign, videoUrl, tail, connected}
+    /// G116: the registry callsign and tail for one sysid (empty when unset).
+    QString fleetCallsign(int sysid) const { return _fleet.value(sysid).callsign; }
+    QString fleetTail(int sysid) const { return _fleet.value(sysid).tail; }
+    /// G116: the one name this station uses for the aircraft everywhere
+    /// (Swarm::resolveName): the registry callsign, else the resolved asset
+    /// name, else the tail, else <PREFIX>-<sysid>. It is the callsign ATAK shows.
+    QString vehicleName(int sysid) const;
+    /// Why the asked-for name is not used for this aircraft, or empty (G116 M4).
+    QString vehicleNameNote(int sysid) const;
     /// Assign metadata to a MAVLink sysid. Empty callsign/videoUrl/tail clears that field.
     Q_INVOKABLE void setFleetEntry(int sysid, const QString &callsign,
                                    const QString &videoUrl, const QString &tail);
@@ -495,6 +506,8 @@ private:
     void    _rememberOtherStation(const QByteArray &uidHash);
     Vehicle *_vehicleById(int sysid) const;
     QString  _targetLabel(Vehicle *veh) const;
+    Swarm::NameSources _nameSources(int sysid) const;
+    Swarm::NameChoice  _nameChoice(int sysid) const;
 
     /// One parsed command from a marker or the test button: station checks,
     /// dispatch, then the station alert. Returns the result text.

@@ -15,6 +15,15 @@
 
 #include <QtCore/QObject>
 #include <QtCore/QLoggingCategory>
+#include <QtCore/QHash>
+#include <QtCore/QPointer>
+#include <QtCore/QSet>
+#include <QtCore/QStringList>
+
+#include <atomic>
+
+#include "MAVLinkLib.h"
+#include "SysidLinkGuard.h"
 
 class LinkInterface;
 class Vehicle;
@@ -54,12 +63,34 @@ public:
     Vehicle *activeVehicle() const { return _activeVehicle; }
     void setActiveVehicle(Vehicle *vehicle);
 
+    /// RotorLab GC (G116): two aircraft are using `sysid` on this station
+    /// (SysidLinkGuard). Every command to it is held while this is true.
+    bool sysidDuplicate(int sysid) const;
+    QString sysidDuplicateText(int sysid) const;
+    /// G116: send one COMMAND_LONG to `sysid` on EVERY link that carries it
+    /// (RTL, LAND and HOLD while two aircraft share it, so both get them).
+    /// Returns the names of the links it went on.
+    QStringList sendCommandOnEveryLink(int sysid, int command,
+                                       float param1, float param2, float param3, float param4,
+                                       float param5, float param6, float param7);
+
+    /// G116: after a removal moved the active vehicle to another aircraft,
+    /// joystick and RC-override output is held until the operator confirms
+    /// the new active vehicle (or picks one).
+    bool manualControlHeld() const { return _manualControlHeld.load(); }
+    Q_INVOKABLE void confirmActiveVehicle();
+
 signals:
     void vehicleAdded(Vehicle *vehicle);
     void vehicleRemoved(Vehicle *vehicle);
     void activeVehicleAvailableChanged(bool activeVehicleAvailable);
     void parameterReadyVehicleAvailableChanged(bool parameterReadyVehicleAvailable);
     void activeVehicleChanged(Vehicle *activeVehicle);
+    /// G116: a duplicated system ID was found (`duplicate` true) or has ended.
+    void sysidDuplicateChanged(int sysid, bool duplicate, const QString &text);
+    /// G116: removing `removedSysid`, the active vehicle, made `newActive` active.
+    void activeVehicleReplaced(int removedSysid, Vehicle *newActive);
+    void manualControlHeldChanged(bool held);
 
 private slots:
     void _deleteVehiclePhase1(Vehicle *vehicle); /// This slot is connected to the Vehicle::allLinksDestroyed signal such that the Vehicle is deleted and all other right things happen when the Vehicle goes away.
@@ -69,6 +100,7 @@ private slots:
     void _sendGCSHeartbeat();
     void _vehicleHeartbeatInfo(LinkInterface *link, int vehicleId, int componentId, int vehicleFirmwareType, int vehicleType);
     void _requestProtocolVersion(unsigned version) const; /// This slot is connected to the Vehicle::requestProtocolVersion signal such that the vehicle manager tries to switch MAVLink to v2 if all vehicles support it
+    void _guardMessage(LinkInterface *link, const mavlink_message_t &message);   ///< G116: SysidLinkGuard (detects only)
 
 private:
     bool _vehicleExists(int vehicleId);
@@ -88,6 +120,16 @@ private:
     Vehicle *_activeVehicle = nullptr;              ///< Currently active vehicle from a ui perspective
     QList<int> _ignoreVehicleIds;                   ///< List of vehicle id for which we ignore further communication
     bool _initialized = false;
+    SysidLinkGuard _sysidGuard;                     ///< G116: two aircraft on one system ID
+    QHash<quintptr, QPointer<QObject>> _guardLinks;
+    QHash<int, SysidLinkGuard::Identity> _removedIdentity;    ///< phase 1 to phase 2 of a removal
+    /// QGC's MAVLink forwarding links: never used to send to an aircraft.
+    static bool _isForwardingLink(const LinkInterface *link);
+    friend class SwarmControlTest;   ///< the LinkInterface for each guarded link
+    std::atomic<bool> _manualControlHeld{false};
+    void _setManualControlHeld(bool held);
+    void _updateDuplicate(int sysid);
 
     static constexpr int kGCSHeartbeatRateMSecs = 1000;  ///< Heartbeat rate
+    static constexpr qint64 kEveryLinkFreshMs = 3500;    ///< G116: the stale-check limit (Swarm::kStaleLinkMs)
 };

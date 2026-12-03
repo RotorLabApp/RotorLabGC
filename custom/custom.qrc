@@ -22,6 +22,7 @@
         <file alias="QGroundControl/AppSettings/LicenseSettings.qml">res/license/LicenseSettings.qml</file>
         <file alias="QGroundControl/AppSettings/FleetConnectorSettings.qml">res/fleet/FleetConnectorSettings.qml</file>
         <file alias="QGroundControl/AppSettings/RotorLabConnectorSettings.qml">res/rotorlab/RotorLabConnectorSettings.qml</file>
+        <file alias="QGroundControl/AppSettings/DjiLogSettings.qml">res/rotorlab/DjiLogSettings.qml</file>
         <file alias="QGroundControl/AppSettings/VideoSettingsPage.qml">res/video/VideoSettingsPage.qml</file>
     </qresource>
     <!-- G95/G109 video recording and relay: settings sections and the Fly view status chips -->
@@ -42,5 +43,10 @@
     <qresource prefix="/custom/fleet">
         <file alias="CrewScreen.qml">res/fleet/CrewScreen.qml</file>
         <file alias="ChecklistRunner.qml">res/fleet/ChecklistRunner.qml</file>
+    </qresource>
+    <!-- G116 swarm control: the Fly view vehicle strip and the per-aircraft alert banner -->
+    <qresource prefix="/custom/swarm">
+        <file alias="VehicleStrip.qml">res/swarm/VehicleStrip.qml</file>
+        <file alias="SwarmAlertBanner.qml">res/swarm/SwarmAlertBanner.qml</file>
     </qresource>
 </RCC>

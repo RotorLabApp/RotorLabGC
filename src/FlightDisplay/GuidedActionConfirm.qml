@@ -31,6 +31,7 @@ Rectangle {
     property alias  message:            messageText.text
     property int    action
     property var    actionData
+    property var    targetVehicle       ///< G116: the vehicle a single-vehicle action named when shown
     property bool   hideTrigger:        false
     property var    mapIndicator
     property alias  optionText:         optionCheckBox.text
@@ -100,6 +101,8 @@ Rectangle {
             wrapMode:               Text.WordWrap
             font.pointSize:         ScreenTools.defaultFontPointSize
             font.bold:              true
+            Accessible.role:        Accessible.AlertMessage
+            Accessible.name:        text
         }
 
         QGCCheckBox {
@@ -128,7 +131,7 @@ Rectangle {
                         guidedValueSlider.visible = false
                     }
                     hideTrigger = false
-                    guidedController.executeAction(_root.action, _root.actionData, sliderOutputValue, _root.optionChecked)
+                    guidedController.executeConfirmedAction(_root.action, _root.actionData, sliderOutputValue, _root.optionChecked, _root.targetVehicle)
                     if (mapIndicator) {
                         mapIndicator.actionConfirmed()
                         mapIndicator = undefined

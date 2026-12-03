@@ -22,7 +22,9 @@ endif()
 CPMAddPackage(
     NAME zlib
     GITHUB_REPOSITORY madler/zlib
-    GIT_TAG develop
+    # Pinned: develop moved ARM CRC-32 code into crc32.c after this commit, which NDK 26.1 clang cannot build for armeabi-v7a.
+    # Tag v1.3.1 lacks the ZLIB::ZLIBSTATIC target and options used here, so pin the last develop commit before 2026-11-20.
+    GIT_TAG a0802420423f892b9c7d27e4e008622bfa08079f
     OPTIONS
         "ZLIB_BUILD_TESTING OFF"
         "ZLIB_BUILD_SHARED OFF"

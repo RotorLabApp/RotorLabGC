@@ -161,11 +161,33 @@ Rectangle {
             }
         }
 
+        // G114: the hint names both keys, and a Device Key is caught as it is
+        // typed, before anything is sent. LicenseManager.activate() refuses
+        // one too, so Enter sends nothing either.
+        QGCLabel {
+            objectName:         "licenseGateKeyHint"
+            Layout.fillWidth:   true
+            wrapMode:           Text.WordWrap
+            text:               LicenseManager.keyHintText
+            color:              "#8b97a6"
+            Layout.topMargin:   -ScreenTools.defaultFontPixelHeight / 2
+        }
+
+        QGCLabel {
+            objectName:         "licenseGateDeviceKey"
+            Layout.fillWidth:   true
+            wrapMode:           Text.WordWrap
+            text:               LicenseManager.deviceKeyText
+            color:              "#c9a24d"
+            visible:            LicenseManager.isDeviceKey(_pending)
+        }
+
         QGCButton {
             text: LicenseManager.busy ? qsTr("Activating…") : qsTr("Activate")
             primary: true
             Layout.fillWidth: true
             enabled: !LicenseManager.busy && _pending.trim().length > 0
+                     && !LicenseManager.isDeviceKey(_pending)
             onClicked: LicenseManager.activate(_pending)
         }
 

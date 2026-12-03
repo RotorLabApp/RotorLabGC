@@ -67,6 +67,10 @@ class LicenseManager : public QObject
     Q_PROPERTY(bool    linksAllowed  READ linksAllowed  NOTIFY linksAllowedChanged)
     /// Why "Deactivate this device" is off while a vehicle is connected.
     Q_PROPERTY(QString deactivateVehicleText READ deactivateVehicleText CONSTANT)
+    /// G114: said when a RotorLab Connector Device Key is typed as the license key.
+    Q_PROPERTY(QString deviceKeyText READ deviceKeyText CONSTANT)
+    /// G114: the one-line hint under the key field, naming both keys.
+    Q_PROPERTY(QString keyHintText   READ keyHintText   CONSTANT)
 
 public:
     explicit LicenseManager(QObject *parent = nullptr);
@@ -90,8 +94,14 @@ public:
     bool    linksAllowed() const { return _activated || _timeLapsed; }
 
     /// Activate `key` for this device against the store. Async; updates
-    /// activated/status on completion.
+    /// activated/status on completion. A Device Key (isDeviceKey()) is never
+    /// sent: the status says which key activates GC instead (G114).
     Q_INVOKABLE void activate(const QString &key);
+
+    /// G114: true when `typed`, trimmed, starts with `rl_` in any case. That is
+    /// a RotorLab Connector Device Key, not a license key, and it is never
+    /// sent to the license server.
+    Q_INVOKABLE static bool isDeviceKey(const QString &typed);
 
     /// Release this device's activation so the key can be used elsewhere.
     Q_INVOKABLE void deactivate();
@@ -120,6 +130,10 @@ public:
     static QString linkRefusedText();
     /// Deactivate refused: a vehicle is connected.
     static QString deactivateVehicleText();
+    /// G114: a Device Key was typed where the license key goes.
+    static QString deviceKeyText();
+    /// G114: the hint under the license key field.
+    static QString keyHintText();
 
 signals:
     void activatedChanged();

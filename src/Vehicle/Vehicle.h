@@ -471,6 +471,10 @@ public:
     QGeoCoordinate homePosition();
 
     bool armed              () const{ return _armed; }
+    /// RotorLab GC (G116): when GC last asked this vehicle for a flight mode
+    /// (ms since the epoch, 0 never), so a later mode change can be told apart
+    /// from one the aircraft made itself.
+    qint64 lastFlightModeRequestMs() const { return _lastFlightModeRequestMs; }
     void setArmed           (bool armed, bool showError);
     void setArmedShowError  (bool armed) { setArmed(armed, true); }
 
@@ -1283,6 +1287,7 @@ private:
     GeoFenceManager*                _geoFenceManager            = nullptr;
     RallyPointManager*              _rallyPointManager          = nullptr;
     VehicleLinkManager*             _vehicleLinkManager         = nullptr;
+    qint64                          _lastFlightModeRequestMs    = 0;    ///< G116
     FTPManager*                     _ftpManager                 = nullptr;
     InitialConnectStateMachine*     _initialConnectStateMachine = nullptr;
     Actuators*                      _actuators                  = nullptr;

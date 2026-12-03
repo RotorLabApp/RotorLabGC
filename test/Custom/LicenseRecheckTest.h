@@ -25,6 +25,8 @@ private slots:
     void _networkRegainRechecksSpaced();
     void _offlineDeactivateNamesRelease();
     void _lateLaunchReplyWhileConnectedOnlyNotes();
+    void _deviceKeyClassifier();
+    void _deviceKeyIsNeverSent();
 
 private:
     /// Activated and past the launch check, as during a flight.

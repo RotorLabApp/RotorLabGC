@@ -44,6 +44,7 @@
 
 class RotorLabClient;
 class MissionLibrary;
+class DjiLogSync;
 
 class RotorLabConnector : public QObject
 {
@@ -68,6 +69,10 @@ class RotorLabConnector : public QObject
     Q_PROPERTY(QStringList filingNotices READ filingNotices NOTIFY statusChanged)
     Q_PROPERTY(int     filingPilotNoticeCount READ filingPilotNoticeCount NOTIFY statusChanged)
     Q_PROPERTY(bool    anyArmed        READ anyArmed        NOTIFY statusChanged)
+    /// Aircraft lost while armed (FlightWatcher::lostWhileArmed()): each
+    /// {sysid, name, text}. Everything that waits for a disarm waits for
+    /// them too, until each is back or the operator confirms it landed.
+    Q_PROPERTY(QVariantList lostVehicles READ lostVehicles NOTIFY lostVehiclesChanged)
     Q_PROPERTY(QString lastError       READ lastError       NOTIFY statusChanged)
     Q_PROPERTY(bool    busy            READ busy            NOTIFY statusChanged)
 
@@ -160,6 +165,9 @@ class RotorLabConnector : public QObject
     Q_PROPERTY(int     queuePending     READ queuePending     NOTIFY queueChanged)
     Q_PROPERTY(int     queueNeedsAttention READ queueNeedsAttention NOTIFY queueChanged)
     Q_PROPERTY(QVariantList queueModel  READ queueModel       NOTIFY queueChanged)
+    /// DJI flight logs waiting to send from the folders on the "DJI flight
+    /// logs" page (G115). Counted on the queue line.
+    Q_PROPERTY(int     djiLogsWaiting   READ djiLogsWaiting   NOTIFY queueChanged)
 
 public:
     enum State {
@@ -177,6 +185,14 @@ public:
     ~RotorLabConnector() override;
 
     static RotorLabConnector *instance();
+
+    /// The DJI flight log folders (G115), on the same client and Device Key.
+    /// Exposed to QML as `DjiLogSync`.
+    DjiLogSync *djiLogSync() const { return _dji; }
+
+    /// G116: the RotorLab registry name of the aircraft connected as `sysid`,
+    /// when the airframe resolver matches it confidently; else empty.
+    QString resolvedAssetName(int sysid) const;
 
     State   state() const { return _state; }
     QString stateText() const;
@@ -213,6 +229,10 @@ public:
     /// rest stay, on the card and in settings.
     Q_INVOKABLE void dismissFilingNotices(const QStringList &shown);
     QString lastError() const  { return _lastError; }
+    QVariantList lostVehicles() const;
+    /// The operator confirms an aircraft lost while armed has landed. Its
+    /// sortie is not filed with a made-up landing time.
+    Q_INVOKABLE void confirmLanded(int sysid);
     bool    busy() const       { return _busy; }
 
     bool fileFlightsAutomatically() const;
@@ -357,6 +377,7 @@ public:
     int     queuePending() const;
     int     queueNeedsAttention() const;
     QVariantList queueModel() const;
+    int     djiLogsWaiting() const;
     Q_INVOKABLE void retryQueueNow();
     Q_INVOKABLE void retryQueueItem(const QString &id);
     Q_INVOKABLE void forgetQueueItem(const QString &id);
@@ -364,6 +385,7 @@ public:
 signals:
     void stateChanged();
     void enabledChanged();
+    void lostVehiclesChanged();
     void identityChanged();
     void statusChanged();
     void settingsChanged();
@@ -382,6 +404,9 @@ signals:
 private slots:
     void _refreshTick();
     void _onFlightComplete(const FlightWatcher::Flight &flight);
+    /// A sortie lost while armed ended without its landing seen: not filed,
+    /// a notice kept for a person to add it with its landing time.
+    void _onLandingUnseen(const FlightWatcher::Flight &flight);
     void _onArmedChanged(bool anyArmed);
     /// Maintenance the server raised when a flight filed. Advisory only.
     void _onWorkRaised(const QStringList &items);
@@ -435,6 +460,9 @@ private:
     class RotorLabRoster    *_roster = nullptr;
     class AirframeResolver  *_airframes = nullptr;
     class FlightSpool       *_spool = nullptr;
+    DjiLogSync              *_dji = nullptr;
+    /// Send DJI logs only while this connector is on, keyed and not refused.
+    void    _updateDjiReady();
     FlightWatcher           *_flights = nullptr;
 
     State   _state = NotConfigured;
@@ -461,6 +489,9 @@ private:
     // cannot survive a restart and put last week's name on today's flight.
     int     _pilotId = -1;
     QString _pilotName;
+    /// When the crew screen was last answered (ms since the epoch; 0 for not
+    /// this session). DJI logs written before it go without the pick (G115).
+    qint64  _crewPickAtMs = 0;
     int     _assetId = -1;
     QStringList _packSerials;   ///< per sortie, memory only, like the pilot
     bool    _crewScreenPending = false;

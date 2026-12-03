@@ -307,6 +307,27 @@ Rectangle {
                     text:     RotorLabConnector.statusText
                 }
 
+                // An aircraft lost while armed still counts as armed: sync,
+                // log collection and the rest wait until it is back or the
+                // operator confirms it has landed.
+                Repeater {
+                    model: RotorLabConnector.lostVehicles
+                    RowLayout {
+                        Layout.fillWidth: true
+                        QGCLabel {
+                            Layout.fillWidth: true
+                            wrapMode:   Text.WordWrap
+                            textFormat: Text.PlainText
+                            color:      _warnColor
+                            text:       modelData.text
+                        }
+                        QGCButton {
+                            text:      qsTr("It has landed")
+                            onClicked: root.confirmLanded(modelData.sysid, modelData.name)
+                        }
+                    }
+                }
+
                 RowLayout {
                     Layout.fillWidth: true
                     QGCButton {
@@ -705,13 +726,16 @@ Rectangle {
                     wrapMode: Text.WordWrap
                     color:    _noteColor
                     visible:  RotorLabConnector.queuePending === 0 &&
-                              RotorLabConnector.queueNeedsAttention === 0
+                              RotorLabConnector.queueNeedsAttention === 0 &&
+                              RotorLabConnector.djiLogsWaiting === 0
                     text:     qsTr("Nothing waiting: everything this station recorded has been filed.")
                 }
 
+                // The queue line also counts DJI flight logs waiting (G115);
+                // they are listed on the "DJI flight logs" page.
                 RowLayout {
                     Layout.fillWidth: true
-                    visible: RotorLabConnector.queuePending > 0
+                    visible: RotorLabConnector.queuePending > 0 || RotorLabConnector.djiLogsWaiting > 0
                     QGCLabel {
                         Layout.fillWidth: true
                         wrapMode: Text.WordWrap
@@ -719,6 +743,7 @@ Rectangle {
                     }
                     QGCButton {
                         text:      qsTr("Retry now")
+                        visible:   RotorLabConnector.queuePending > 0
                         onClicked: RotorLabConnector.retryQueueNow()
                     }
                 }
@@ -850,6 +875,16 @@ Rectangle {
         var id = item.id
         mainWindow.showMessageDialog(what, body, Dialog.Cancel | Dialog.Ok,
                                      function() { RotorLabConnector.forgetQueueItem(id) })
+    }
+
+    function confirmLanded(sysid, name) {
+        mainWindow.showMessageDialog(
+            qsTr("Has %1 landed?").arg(name),
+            qsTr("Confirm only when you know %1 is on the ground. Sync, log collection and the " +
+                 "other things that wait while an aircraft is armed start again. Its flight is not " +
+                 "filed with a made-up landing time.").arg(name),
+            Dialog.Cancel | Dialog.Ok,
+            function() { RotorLabConnector.confirmLanded(sysid) })
     }
 
     function confirmDisconnect() {

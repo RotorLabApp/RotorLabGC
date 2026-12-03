@@ -6,6 +6,10 @@
 
 #include "GuidedDispatch.h"
 
+#include <QtCore/QDateTime>
+
+#include "swarm/SwarmPolicy.h"
+
 #include <cmath>
 
 #include <QtCore/QHash>
@@ -106,11 +110,16 @@ Result dispatch(Vehicle *veh, Verb verb, double lat, double lon,
         return {false, QStringLiteral("no such aircraft")};
     }
 
+
     // The server checked the customer's policy. We know the aircraft, and its
     // state may have changed since the marker was placed.
     if (!veh->armed() && verb != Verb::Arm && verb != Verb::Takeoff && verb != Verb::Guided) {
         return {false, QStringLiteral("the aircraft is not armed")};
     }
+
+    // G116: a mode change that follows is GC's own, not the aircraft's. Noted
+    // only once the order is going ahead (N3).
+    Swarm::noteGcCommand(veh->id(), QDateTime::currentMSecsSinceEpoch());
 
     // Resolve the target to AMSL once, here, because every autopilot frame
     // below wants AMSL. An AMSL caller costs nothing; only an HAE one needs the

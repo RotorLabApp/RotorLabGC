@@ -205,6 +205,27 @@ QString LicenseManager::deactivateVehicleText()
     return tr("Deactivate this device is off while a vehicle is connected.");
 }
 
+bool LicenseManager::isDeviceKey(const QString &typed)
+{
+    // Format characters out first: a byte order mark or a zero-width space
+    // pasted from a document in front of the key.
+    return QString(typed).removeIf([](QChar c) { return c.category() == QChar::Other_Format; })
+        .trimmed().startsWith(QStringLiteral("rl_"), Qt::CaseInsensitive);
+}
+
+QString LicenseManager::deviceKeyText()
+{
+    return tr("This is a Device Key for the RotorLab Connector. It is entered after activation, "
+              "under RotorLab Connector. To activate RotorLab GC, use the RotorLab GC license key "
+              "(it starts with RLGC-) from Product licenses on your organization page.");
+}
+
+QString LicenseManager::keyHintText()
+{
+    return tr("Use the RotorLab GC license key (RLGC-...). A Device Key (rl_...) goes under "
+              "RotorLab Connector after activation.");
+}
+
 qint64 LicenseManager::_now() const
 {
     return _nowOverride != 0 ? _nowOverride : QDateTime::currentSecsSinceEpoch();
@@ -449,6 +470,12 @@ void LicenseManager::activate(const QString &key)
     const QString k = key.trimmed();
     if (k.isEmpty()) {
         _setStatus(QStringLiteral("Enter a license key"));
+        return;
+    }
+    // G114: a Device Key is the RotorLab Connector's, and the license server
+    // never sees it. Said here, before anything is sent.
+    if (isDeviceKey(k)) {
+        _setStatus(deviceKeyText());
         return;
     }
     _send(Op::Activate, k);

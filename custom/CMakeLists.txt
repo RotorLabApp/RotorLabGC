@@ -192,6 +192,12 @@ set(CUSTOM_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/rotorlab/PicLog.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/rotorlab/RotorLabConnector.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/src/rotorlab/RotorLabConnector.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/rotorlab/DjiLogSync.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/rotorlab/DjiLogSync.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/swarm/SwarmControl.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/swarm/SwarmControl.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/swarm/SwarmPolicy.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/swarm/SwarmPolicy.h
     CACHE INTERNAL "" FORCE
 )
 

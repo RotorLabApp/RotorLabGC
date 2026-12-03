@@ -28,8 +28,8 @@ We do not run a bug bounty program, and a report does not create a right to a pa
 
 | Version | Supported |
 |---|---|
-| 5.4.0 | Yes |
-| 5.3.0 and earlier | No, update to 5.4.0 |
+| 5.5.0 | Yes |
+| 5.4.0 and earlier | No, update to 5.5.0 |
 
 Security fixes are made in the latest RotorLab GC release. Please check that an issue is still present in the latest release before reporting it.
 

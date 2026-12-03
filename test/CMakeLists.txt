@@ -26,6 +26,8 @@ if(QGC_CUSTOM_BUILD)
         Custom/ConnectorIntegrationTest.h
         Custom/CredentialTest.cc
         Custom/CredentialTest.h
+        Custom/DjiLogSyncTest.cc
+        Custom/DjiLogSyncTest.h
         Custom/FleetEnrollTest.cc
         Custom/FleetEnrollTest.h
         Custom/LogCollectPolicyTest.cc
@@ -49,6 +51,8 @@ if(QGC_CUSTOM_BUILD)
         Custom/RotorLabSpoolTest.h
         Custom/RunGuardTest.cc
         Custom/RunGuardTest.h
+        Custom/SwarmControlTest.cc
+        Custom/SwarmControlTest.h
         Custom/TakEnrollWireTest.cc
         Custom/TakEnrollWireTest.h
         Custom/TakManagerTest.cc
@@ -132,6 +136,7 @@ endfunction()
 
 if(QGC_CUSTOM_BUILD)
     add_qgc_test(CredentialTest)
+    add_qgc_test(DjiLogSyncTest)
     add_qgc_test(FleetEnrollTest)
     add_qgc_test(LicenseLinkGateTest)
     add_qgc_test(LicenseRecheckTest)

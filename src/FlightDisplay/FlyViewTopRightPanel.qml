@@ -59,9 +59,12 @@ Rectangle {
         QGCLabel {
             id: selectedVehiclesLabel
             text: {
+                // G116: the one name per aircraft, as in the strip and confirmations.
+                SwarmControl.clock
                 let ids = Array.from({length: selectedVehicles.count}, (_, i) =>
                     selectedVehicles.get(i).id
                 ).sort((a, b) => a - b)
+                .map(id => SwarmControl.vehicleName(id))
                 .join(", ")
                 return qsTr("Selected: ") + ids
             }

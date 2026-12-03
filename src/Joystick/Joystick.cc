@@ -601,6 +601,10 @@ void Joystick::_handleAxis()
     if (!LinkManager::instance()->linksAllowed()) {
         return;
     }
+    // RotorLab GC (G116): held after a removal made another aircraft active.
+    if (MultiVehicleManager::instance()->manualControlHeld()) {
+        return;
+    }
 
     int axis = _rgFunctionAxis[rollFunction];
     float roll = _adjustRange(_rgAxisValues[axis], _rgCalibration[axis], _deadband);
@@ -1003,6 +1007,11 @@ void Joystick::_executeButtonAction(const QString &action, bool buttonDown)
 
     // RotorLab: no arm, mode or other command while the license holds links back.
     if (!LinkManager::instance()->linksAllowed()) {
+        return;
+    }
+    // RotorLab GC (G116): no joystick button action while held after a removal
+    // made another aircraft active, until the operator confirms it.
+    if (MultiVehicleManager::instance()->manualControlHeld()) {
         return;
     }
 

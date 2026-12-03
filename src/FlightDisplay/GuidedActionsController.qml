@@ -127,6 +127,10 @@ Item {
     readonly property int actionMVArm:                      31
     readonly property int actionMVDisarm:                   32
     readonly property int actionChangeLoiterRadius:         33
+    // RotorLab GC (G116): group commands through SwarmControl
+    readonly property int actionMVRTL:                      34
+    readonly property int actionMVLand:                     35
+    readonly property int actionMVArmSecond:                36
 
 
 
@@ -258,7 +262,14 @@ Item {
         }
     }
 
-    on_ActiveVehicleChanged: _outputState()
+    on_ActiveVehicleChanged: {
+        _outputState()
+        // G116: a confirmation for one aircraft is for the aircraft it named.
+        // When the active vehicle changes, it closes rather than move to another.
+        if (confirmDialog && confirmDialog.visible && !_isGroupAction(confirmDialog.action)) {
+            confirmDialog.confirmCancelled()
+        }
+    }
 
     Component.onCompleted:              _outputState()
     on_VehicleArmedChanged:             _outputState()
@@ -404,6 +415,76 @@ Item {
         guidedValueSlider.visible = false
     }
 
+    // ---------------------------------------------------------------------
+    // RotorLab GC (G116): command targets.
+    //
+    // A group action takes its target set from SwarmControl.prepare() when the
+    // confirmation is shown, names every aircraft in it, and sends to that set
+    // only (SwarmControl.confirm / confirmSecond). A single-vehicle action names
+    // its aircraft, and is sent only to the very vehicle the confirmation named
+    // (executeConfirmedAction), only while it is still connected and current.
+    // ---------------------------------------------------------------------
+
+    function _isGroupAction(actionCode) {
+        return actionCode === actionMVArm || actionCode === actionMVDisarm || actionCode === actionMVPause
+                || actionCode === actionMVStartMission || actionCode === actionMVRTL || actionCode === actionMVLand
+                || actionCode === actionMVArmSecond
+    }
+
+    function _swarmVerb(actionCode) {
+        switch (actionCode) {
+        case actionMVArm:           return "arm"
+        case actionMVDisarm:        return "disarm"
+        case actionMVPause:         return "hold"
+        case actionMVStartMission:  return "startMission"
+        case actionMVRTL:           return "rtl"
+        case actionMVLand:          return "land"
+        }
+        return ""
+    }
+
+    function _showCommandMessage(text) {
+        mainWindow.showMessageDialog(qsTr("Command not sent"), text)
+    }
+
+    // Prepare a group action's target set and fill the confirmation from it.
+    // `scope` is "selected" (the default, as QGC's multi-vehicle actions) or "all".
+    function _prepareGroupAction(actionCode, scope) {
+        var plan = SwarmControl.prepare(_swarmVerb(actionCode), scope ? scope : "selected")
+        if (!plan.ok) {
+            _showCommandMessage(plan.reason)
+            return false
+        }
+        confirmDialog.title = plan.title
+        confirmDialog.message = plan.message
+        confirmDialog.actionData = plan.token
+        confirmDialog.hideTrigger = true
+        _actionData = plan.token
+        return true
+    }
+
+    function _recoveryVerb(actionCode) {
+        switch (actionCode) {
+        case actionRTL:     return "rtl"
+        case actionLand:    return "land"
+        case actionPause:   return "hold"
+        }
+        return ""
+    }
+
+    function _targetTitle(actionCode) {
+        return actionCode === actionRTL ? qsTr("Return to launch") : confirmDialog.title
+    }
+
+    // Called by the confirmation with the vehicle it named.
+    function executeConfirmedAction(actionCode, actionData, sliderOutputValue, optionChecked, targetVehicle) {
+        if (!_isGroupAction(actionCode) && targetVehicle !== _activeVehicle) {
+            _showCommandMessage(qsTr("The active aircraft changed after this confirmation."))
+            return
+        }
+        executeAction(actionCode, actionData, sliderOutputValue, optionChecked)
+    }
+
     // Called when an action is about to be executed in order to confirm
     function confirmAction(actionCode, actionData, mapIndicator) {
         var showImmediate = true
@@ -413,6 +494,7 @@ Item {
         confirmDialog.hideTrigger = true
         confirmDialog.mapIndicator = mapIndicator
         confirmDialog.optionText = ""
+        confirmDialog.targetVehicle = _isGroupAction(actionCode) ? null : _activeVehicle
         _actionData = actionData
 
         setupSlider(actionCode)
@@ -427,9 +509,24 @@ Item {
             confirmDialog.hideTrigger = Qt.binding(function() { return !showArm })
             break;
         case actionMVArm:
-            confirmDialog.title = mvArmTitle
-            confirmDialog.message = mvArmMessage
+            if (!_prepareGroupAction(actionCode, actionData)) {
+                return
+            }
+            break;
+        case actionMVArmSecond:
+            // G116: group arm, the second and separate confirmation. actionData
+            // is SwarmControl.confirm()'s answer to the first.
+            confirmDialog.title = actionData.title
+            confirmDialog.message = actionData.message
+            confirmDialog.actionData = actionData.token
             confirmDialog.hideTrigger = true
+            _actionData = actionData.token
+            break;
+        case actionMVRTL:
+        case actionMVLand:
+            if (!_prepareGroupAction(actionCode, actionData)) {
+                return
+            }
             break;
         case actionForceArm:
             confirmDialog.title = forceArmTitle
@@ -445,9 +542,9 @@ Item {
             confirmDialog.hideTrigger = Qt.binding(function() { return !showDisarm })
             break;
         case actionMVDisarm:
-            confirmDialog.title = mvDisarmTitle
-            confirmDialog.message = mvDisarmMessage
-            confirmDialog.hideTrigger = true
+            if (!_prepareGroupAction(actionCode, actionData)) {
+                return
+            }
             break;
         case actionEmergencyStop:
             confirmDialog.title = emergencyStopTitle
@@ -467,9 +564,9 @@ Item {
             confirmDialog.hideTrigger = Qt.binding(function() { return !showStartMission })
             break;
         case actionMVStartMission:
-            confirmDialog.title = mvStartMissionTitle
-            confirmDialog.message = mvStartMissionMessage
-            confirmDialog.hideTrigger = true
+            if (!_prepareGroupAction(actionCode, actionData)) {
+                return
+            }
             break;
         case actionContinueMission:
             showImmediate = false
@@ -539,9 +636,9 @@ Item {
             guidedValueSlider.visible = true
             break;
         case actionMVPause:
-            confirmDialog.title = mvPauseTitle
-            confirmDialog.message = mvPauseMessage
-            confirmDialog.hideTrigger = true
+            if (!_prepareGroupAction(actionCode, actionData)) {
+                return
+            }
             break;
         case actionVtolTransitionToFwdFlight:
             confirmDialog.title = vtolTransitionTitle
@@ -593,13 +690,43 @@ Item {
                 return
             }
         }
+        if (!_isGroupAction(actionCode)) {
+            // G116: every confirmation names its target.
+            var targetLine = SwarmControl.singleTargetLine(_activeVehicle, _targetTitle(actionCode))
+            confirmDialog.message = targetLine + "\n" + confirmDialog.message
+            if (actionCode === actionArm || actionCode === actionForceArm) {
+                confirmDialog.message = confirmDialog.message + "\n" + SwarmControl.failsafeText(_activeVehicle)
+            }
+            // G116 R1: on a system ID two aircraft share, RTL, Land and Hold go to both.
+            var everyLink = SwarmControl.everyLinkNote(_activeVehicle, _recoveryVerb(actionCode))
+            if (everyLink !== "") {
+                confirmDialog.message = confirmDialog.message + "\n" + everyLink
+            }
+        }
         confirmDialog.show(showImmediate)
     }
 
     // Executes the specified action
     function executeAction(actionCode, actionData, sliderOutputValue, optionChecked) {
-        var i;
-        var selectedVehicles;
+        var swarmAnswer;
+        if (!_isGroupAction(actionCode)) {
+            // G116: never a removed vehicle, and with two or more aircraft
+            // connected never one whose link is stale.
+            var recoveryVerb = _recoveryVerb(actionCode)
+            var refusal = SwarmControl.singleTargetRefusal(_activeVehicle, recoveryVerb)
+            if (refusal !== "") {
+                _showCommandMessage(refusal)
+                return
+            }
+            // G116 R1: two aircraft on this system ID: RTL, Land and Hold go on
+            // every link of it, so both aircraft get them.
+            var everyLinkResult = SwarmControl.sendRecoveryOnEveryLink(_activeVehicle, recoveryVerb)
+            if (everyLinkResult !== "") {
+                mainWindow.showMessageDialog(qsTr("Sent to every aircraft on the system ID"), everyLinkResult)
+                return
+            }
+            SwarmControl.noteCommanded(_activeVehicle.id)
+        }
         switch (actionCode) {
         case actionRTL:
             _activeVehicle.guidedModeRTL(optionChecked)
@@ -624,21 +751,34 @@ Item {
             _activeVehicle.startMission()
             break
         case actionMVStartMission:
-            selectedVehicles = QGroundControl.multiVehicleManager.selectedVehicles
-            for (i = 0; i < selectedVehicles.count; i++) {
-                var vehicle = selectedVehicles.get(i)
-                if (vehicle.armed === true){
-                    vehicle.startMission()
-                }
+        case actionMVDisarm:
+        case actionMVPause:
+        case actionMVRTL:
+        case actionMVLand:
+            // G116: the target set taken at confirmation, and nothing else.
+            swarmAnswer = SwarmControl.confirm(actionData)
+            if (!swarmAnswer.ok) {
+                _showCommandMessage(swarmAnswer.reason)
             }
             break
         case actionArm:
             _activeVehicle.armed = true
             break
         case actionMVArm:
-            selectedVehicles = QGroundControl.multiVehicleManager.selectedVehicles
-            for (i = 0; i < selectedVehicles.count; i++) {
-                selectedVehicles.get(i).armed = true
+            swarmAnswer = SwarmControl.confirm(actionData)
+            if (!swarmAnswer.ok) {
+                _showCommandMessage(swarmAnswer.reason)
+            } else if (swarmAnswer.needsSecond) {
+                // Group arm: a second, separate confirmation. It opens once this
+                // one has closed, so the slide or key press that confirmed the
+                // first cannot confirm the second.
+                Qt.callLater(function() { confirmAction(actionMVArmSecond, swarmAnswer) })
+            }
+            break
+        case actionMVArmSecond:
+            swarmAnswer = SwarmControl.confirmSecond(actionData)
+            if (!swarmAnswer.ok) {
+                _showCommandMessage(swarmAnswer.reason)
             }
             break
         case actionForceArm:
@@ -646,12 +786,6 @@ Item {
             break
         case actionDisarm:
             _activeVehicle.armed = false
-            break
-        case actionMVDisarm:
-            selectedVehicles = QGroundControl.multiVehicleManager.selectedVehicles
-            for (i = 0; i < selectedVehicles.count; i++) {
-                selectedVehicles.get(i).armed = false
-            }
             break
         case actionEmergencyStop:
             _activeVehicle.emergencyStop()
@@ -689,12 +823,6 @@ Item {
             var valueInMeters = _unitsConversion.appSettingsVerticalDistanceUnitsToMeters(sliderOutputValue)
             var altitudeChangeInMeters = valueInMeters - _activeVehicle.altitudeRelative.rawValue
             _activeVehicle.guidedModeChangeAltitude(altitudeChangeInMeters, true /* pauseVehicle */)
-            break
-        case actionMVPause:
-            selectedVehicles = QGroundControl.multiVehicleManager.selectedVehicles
-            for (i = 0; i < selectedVehicles.count; i++) {
-                selectedVehicles.get(i).pauseVehicle()
-            }
             break
         case actionVtolTransitionToFwdFlight:
             _activeVehicle.vtolInFwdFlight = true

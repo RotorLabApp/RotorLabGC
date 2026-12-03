@@ -23,7 +23,10 @@
 #include "license/LicenseManager.h"
 #include "LinkManager.h"
 #include "fleet/FleetConnector.h"
+#include "rotorlab/DjiLogSync.h"
 #include "rotorlab/RotorLabConnector.h"
+#include "swarm/SwarmControl.h"
+#include "swarm/SwarmPolicy.h"
 #include "video/common/VideoTapRegistry.h"
 #include "video/record/VideoRecorder.h"
 // G109: the live relay, where it is on the branch and the FFmpeg receiver is built.
@@ -108,6 +111,19 @@ QQmlApplicationEngine *CustomPlugin::createQmlApplicationEngine(QObject *parent)
     // It is the alternative to the Fleet Connector, not an addition to it -
     // exactly one of the two is active at a time.
     _qmlEngine->rootContext()->setContextProperty(QStringLiteral("RotorLabConnector"), RotorLabConnector::instance());
+    // G115: the DJI flight log folders, on the RotorLab Connector's key, for
+    // the "DJI flight logs" settings page.
+    _qmlEngine->rootContext()->setContextProperty(QStringLiteral("DjiLogSync"),
+                                                  RotorLabConnector::instance()->djiLogSync());
+
+    // G116: swarm control (the Fly view vehicle strip, group commands, target
+    // naming and per-aircraft alerts), as `SwarmControl`. The one name per
+    // aircraft takes the RotorLab registry name when the airframe resolver
+    // matches it confidently.
+    Swarm::setAssetNameLookup([](int sysid) {
+        return RotorLabConnector::instance()->resolvedAssetName(sysid);
+    });
+    _qmlEngine->rootContext()->setContextProperty(QStringLiteral("SwarmControl"), SwarmControl::instance());
 
     // G95: local video recording, as `VideoRecorder` for its settings section
     // and the Fly view status chip. Present in every build; `available` is

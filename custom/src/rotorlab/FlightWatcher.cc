@@ -6,7 +6,9 @@
 
 #include "FlightWatcher.h"
 
+#include <algorithm>
 #include <cmath>
+#include <memory>
 
 #include <QtCore/QDir>
 #include <QtCore/QFile>
@@ -16,6 +18,7 @@
 #include <QtCore/QJsonObject>
 #include <QtCore/QSaveFile>
 #include <QtCore/QStandardPaths>
+#include <QtCore/QTimeZone>
 #include <QtPositioning/QGeoCoordinate>
 
 #include "Fact.h"
@@ -65,6 +68,9 @@ FlightWatcher::FlightWatcher(QObject *parent)
     _settleTimer.setInterval(kSettleMs);
     connect(&_settleTimer, &QTimer::timeout, this, &FlightWatcher::_settle);
 
+    _lostTimer.setInterval(60 * 1000);
+    connect(&_lostTimer, &QTimer::timeout, this, &FlightWatcher::_checkLost);
+
     // Before anything else: a sortie the last run saw land but never settled.
     _restorePending();
 
@@ -73,6 +79,17 @@ FlightWatcher::FlightWatcher(QObject *parent)
         return;
     }
     connect(mvm, &MultiVehicleManager::vehicleAdded, this, &FlightWatcher::_watch);
+    // QGC removes a vehicle when its last link closes, which happens in
+    // flight: an armed vehicle removed is "lost while armed" and still
+    // counts as armed until it is back, confirmed landed, or two hours pass.
+    connect(mvm, &MultiVehicleManager::vehicleRemoved, this, [this](Vehicle *vehicle) {
+        if (vehicle) {
+            // Nothing more from the object that is going: an edge it sends
+            // on its way out is not news about the aircraft.
+            disconnect(vehicle, nullptr, this, nullptr);
+            _vehicleGone(vehicle->id());
+        }
+    });
     // Vehicles can already be connected before this object exists.
     if (QmlObjectListModel *list = mvm->vehicles()) {
         for (int i = 0; i < list->count(); ++i) {
@@ -86,6 +103,24 @@ void FlightWatcher::_watch(Vehicle *vehicle)
     if (!vehicle) {
         return;
     }
+    const auto lost = _live.constFind(vehicle->id());
+    if (lost != _live.cend() && lost->lost) {
+        // Back, but QGC adds a vehicle before it reads the heartbeat that
+        // made it: armed() is false here even for an aircraft still flying.
+        // It stays lost while armed until that first heartbeat is read
+        // (Vehicle emits mavlinkMessageReceived after handling it).
+        auto first = std::make_shared<QMetaObject::Connection>();
+        *first = connect(vehicle, &Vehicle::mavlinkMessageReceived, this,
+                         [this, vehicle, first](const mavlink_message_t &message) {
+            if (message.msgid != MAVLINK_MSG_ID_HEARTBEAT) {
+                return;
+            }
+            if (_heartbeatBack(vehicle->id(), message.sysid, message.compid,
+                               vehicle->defaultComponentId(), vehicle->armed())) {
+                QObject::disconnect(*first);
+            }
+        });
+    }
     connect(vehicle, &Vehicle::armedChanged, this, [this, vehicle](bool armed) {
         _onArmed(vehicle, armed);
     });
@@ -95,9 +130,168 @@ void FlightWatcher::_watch(Vehicle *vehicle)
     }
 }
 
+qint64 FlightWatcher::_nowMs() const
+{
+    return _clockMs != 0 ? _clockMs : QDateTime::currentMSecsSinceEpoch();
+}
+
+void FlightWatcher::_vehicleGone(int sysid)
+{
+    auto it = _live.find(sysid);
+    if (it == _live.end() || !it->armed || it->lost) {
+        return;
+    }
+    // Still armed as far as anyone here knows: the aircraft may well be
+    // flying with no link. It keeps counting until it is back, the operator
+    // confirms it landed, or kLostHoldMs pass.
+    it->lost = true;
+    it->lostAtMs = _nowMs();
+    if (!_lostTimer.isActive()) {
+        _lostTimer.start();
+    }
+    qCDebug(FlightWatcherLog) << "vehicle" << sysid << "lost while armed";
+    emit logMessage(QStringLiteral("vehicle %1 lost while armed; still counted as armed").arg(sysid));
+    emit lostChanged();
+}
+
+bool FlightWatcher::_heartbeatBack(int sysid, int fromSysid, int fromCompid, int autopilotCompid,
+                                   bool armedNow)
+{
+    // Only the flight controller's own heartbeat says whether it is armed.
+    // A camera, gimbal or companion computer on the same system sends its
+    // own, which says nothing about the aircraft: ending a sortie on one
+    // would end it while the aircraft flies.
+    if (fromSysid != sysid || fromCompid != autopilotCompid) {
+        return false;
+    }
+    _vehicleBack(sysid, armedNow);
+    return true;
+}
+
+void FlightWatcher::_vehicleBack(int sysid, bool armedNow)
+{
+    auto it = _live.find(sysid);
+    if (it == _live.end() || !it->lost) {
+        return;
+    }
+    if (armedNow) {
+        // Still flying: the same sortie carries on (it never stopped counting).
+        it->lost = false;
+        it->lostAtMs = 0;
+        if (lostWhileArmed().isEmpty()) {
+            _lostTimer.stop();
+        }
+        emit logMessage(QStringLiteral("vehicle %1 is back, still armed").arg(sysid));
+        emit lostChanged();
+        return;
+    }
+    // It landed while GC could not see it. When is not known: never the
+    // reconnect time.
+    _endUnseen(sysid, QStringLiteral("it came back disarmed"));
+}
+
+void FlightWatcher::_releaseLost(int sysid, const QString &why)
+{
+    auto it = _live.constFind(sysid);
+    if (it == _live.cend() || !it->lost) {
+        return;
+    }
+    _endUnseen(sysid, why);
+}
+
+void FlightWatcher::_endUnseen(int sysid, const QString &why)
+{
+    const auto it = _live.constFind(sysid);
+    if (it == _live.cend() || !it->armed) {
+        return;
+    }
+    const Live live = *it;
+    // The next arm of this vehicle is a new sortie: nothing of this one is
+    // carried into it (no merged ground time).
+    _live.remove(sysid);
+    _armedCount = qMax(0, _armedCount - 1);
+    if (_armedCount == 0) {
+        _sampler.stop();
+    }
+    if (lostWhileArmed().isEmpty()) {
+        _lostTimer.stop();
+    }
+    // Not in the pending file either: it is not a completed sortie.
+    _persistPending();
+
+    emit logMessage(QStringLiteral("vehicle %1, lost while armed, no longer counted as armed: %2; "
+                                   "its landing was not seen").arg(sysid).arg(why));
+    if (live.lost) {
+        emit lostChanged();
+    }
+    if (live.takeoffAt.isValid()) {
+        Flight f;
+        f.sysid          = sysid;
+        f.takeoffAt      = live.takeoffAt;
+        f.landingUnknown = true;
+        if (live.lostAtMs > 0) {
+            f.lastSeenAt = QDateTime::fromMSecsSinceEpoch(live.lostAtMs, QTimeZone::UTC);
+        }
+        f.maxHeightM     = live.maxHeightM;
+        f.maxDistanceM   = live.maxDistanceM;
+        f.lat            = live.lat;
+        f.lon            = live.lon;
+        f.hasPosition    = live.hasPosition;
+        emit landingUnseen(f);
+    }
+    emit armedChanged(_armedCount > 0);
+}
+
+void FlightWatcher::confirmLanded(int sysid)
+{
+    _releaseLost(sysid, QStringLiteral("the operator confirmed it has landed"));
+}
+
+void FlightWatcher::_checkLost()
+{
+    const qint64 now = _nowMs();
+    QList<int> due;
+    for (auto it = _live.cbegin(); it != _live.cend(); ++it) {
+        if (it->lost && now - it->lostAtMs >= kLostHoldMs) {
+            due << it.key();
+        }
+    }
+    for (int sysid : due) {
+        _releaseLost(sysid, QStringLiteral("two hours since it was lost"));
+    }
+}
+
+QList<int> FlightWatcher::lostWhileArmed() const
+{
+    QList<QPair<qint64, int>> lost;
+    for (auto it = _live.cbegin(); it != _live.cend(); ++it) {
+        if (it->lost) {
+            lost << qMakePair(it->lostAtMs, it.key());
+        }
+    }
+    std::sort(lost.begin(), lost.end());
+    QList<int> out;
+    for (const auto &l : lost) {
+        out << l.second;
+    }
+    return out;
+}
+
 void FlightWatcher::_onArmed(Vehicle *vehicle, bool armed)
 {
-    const int sysid = vehicle->id();
+    // Lost while armed: only its first heartbeat back decides (_watch), not
+    // an edge from a vehicle object whose state is not known yet.
+    const auto it = _live.constFind(vehicle->id());
+    if (it != _live.cend() && it->lost) {
+        return;
+    }
+    // armedPosition is captured by QGC on the arming edge and is NOT cleared
+    // on disarm, so it is still the right answer on the disarm.
+    _setArmed(vehicle->id(), armed, armed ? QGeoCoordinate() : vehicle->armedPosition());
+}
+
+void FlightWatcher::_setArmed(int sysid, bool armed, const QGeoCoordinate &armedAt)
+{
     Live &live = _live[sysid];
 
     if (armed == live.armed) {
@@ -133,11 +327,8 @@ void FlightWatcher::_onArmed(Vehicle *vehicle, bool armed)
         live.accumulatedS = live.takeoffAt.msecsTo(live.landingAt) / 1000.0;
     }
 
-    // armedPosition is captured by QGC on the arming edge and is NOT cleared
-    // on disarm, so it is still the right answer here - and it is a better
-    // operating-area position than homePosition, which the vehicle may re-set
-    // in flight.
-    const QGeoCoordinate armedAt = vehicle->armedPosition();
+    // The armed position is a better operating-area position than
+    // homePosition, which the vehicle may re-set in flight.
     if (armedAt.isValid()
         && !(qFuzzyIsNull(armedAt.latitude()) && qFuzzyIsNull(armedAt.longitude()))) {
         live.lat = armedAt.latitude();

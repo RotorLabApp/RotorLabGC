@@ -5,6 +5,9 @@
  ****************************************************************************/
 
 #include "TakManager.h"
+#include "swarm/SwarmControl.h"
+#include "swarm/SwarmPolicy.h"
+#include "SysidLinkGuard.h"
 #include "fleet/GuidedDispatch.h"
 #include "rotorlab/Credential.h"
 #include "CoTMessage.h"
@@ -1612,6 +1615,43 @@ void TakManager::setFleetEntry(int sysid, const QString &callsign,
     _log(QStringLiteral("Fleet sysid %1 -> %2").arg(sysid).arg(e.callsign.isEmpty() ? QStringLiteral("(cleared)") : e.callsign));
 }
 
+Swarm::NameSources TakManager::_nameSources(int sysid) const
+{
+    Swarm::NameSources sources;
+    sources.sysid            = sysid;
+    sources.registryCallsign = _fleet.value(sysid).callsign;
+    sources.assetName        = Swarm::lookupAssetName(sysid);
+    sources.tail             = _fleet.value(sysid).tail;
+    sources.takPrefix        = _callsignPrefix;
+    return sources;
+}
+
+Swarm::NameChoice TakManager::_nameChoice(int sysid) const
+{
+    // Unique among the aircraft connected to this station (G116 M4).
+    QList<Swarm::NameSources> others;
+    if (QmlObjectListModel *list = MultiVehicleManager::instance()->vehicles()) {
+        for (int i = 0; i < list->count(); ++i) {
+            if (Vehicle *v = qobject_cast<Vehicle *>((*list)[i])) {
+                if (v->id() != sysid) {
+                    others << _nameSources(v->id());
+                }
+            }
+        }
+    }
+    return Swarm::chooseName(_nameSources(sysid), others);
+}
+
+QString TakManager::vehicleName(int sysid) const
+{
+    return _nameChoice(sysid).name;
+}
+
+QString TakManager::vehicleNameNote(int sysid) const
+{
+    return _nameChoice(sysid).note;
+}
+
 void TakManager::removeFleetEntry(int sysid)
 {
     if (_fleet.remove(sysid) > 0) {
@@ -1696,7 +1736,10 @@ void TakManager::_publishTick()
         // callsign is the display label ATAK shows, so renaming doesn't respawn.
         const FleetEntry fe = _fleet.value(v->id());
         const QString uid = QStringLiteral("%1-%2").arg(_callsignPrefix).arg(v->id());
-        const QString cs  = fe.callsign.isEmpty() ? uid : fe.callsign;
+        // G116: the one name the station uses for this aircraft everywhere. With
+        // a registry callsign it is that callsign, as before; with none and no
+        // resolved asset name or tail it is the uid, as before.
+        const QString cs  = vehicleName(v->id());
         CoT::Entity e;
         e.uid            = uid;
         e.callsign       = cs;
@@ -2792,8 +2835,37 @@ TakManager::DispatchResult TakManager::_execute(const Tak::Command &cmd, double 
         // switch (G49): with ARM off it is never sent to an aircraft that
         // telemetry reports not armed.
         const bool takeoffNeedsArm = cmd.verb == Tak::Verb::Takeoff && !_verbArm && !veh->armed();
+        // G116 M7: never to an aircraft whose system ID two aircraft share, and
+        // nothing that arms or moves an aircraft (ARM, TKOFF, GOTO, GUIDED,
+        // ALT) to one whose link is stale: it would arrive late, when the link
+        // comes back. RTL, LAND and HOLD are still sent, as a recovery
+        // attempt, and the result says the link was lost.
+        const bool duplicated = MultiVehicleManager::instance()->sysidDuplicate(veh->id());
+        const bool stale = SwarmControl::instance()->linkStale(veh->id());
+        const bool armsOrMoves = cmd.verb == Tak::Verb::Arm || cmd.verb == Tak::Verb::Takeoff
+                                 || cmd.verb == Tak::Verb::Goto || cmd.verb == Tak::Verb::Guided
+                                 || cmd.verb == Tak::Verb::AltHold;
+        const bool recovery = cmd.verb == Tak::Verb::Rtl || cmd.verb == Tak::Verb::Land
+                              || cmd.verb == Tak::Verb::Hold;
         DispatchResult r;
-        if (takeoffNeedsArm) {
+        if (duplicated && recovery) {
+            // R1: RTL, LAND and HOLD go to every aircraft on the shared system ID.
+            const QString verbKey = cmd.verb == Tak::Verb::Rtl ? QStringLiteral("rtl")
+                                  : cmd.verb == Tak::Verb::Land ? QStringLiteral("land")
+                                                                : QStringLiteral("hold");
+            r.msg = SwarmControl::instance()->sendRecoveryOnEveryLink(veh, verbKey);
+            r.ok = !r.msg.isEmpty() && !r.msg.endsWith(QStringLiteral("Not sent."));
+            _log(QStringLiteral("%1 to every link of system ID %2 (shared by two aircraft) from %3")
+                     .arg(Tak::verbName(cmd.verb)).arg(veh->id()).arg(source));
+        } else if (duplicated) {
+            r.msg = SysidLinkGuard::holdReason(veh->id());
+            _log(QStringLiteral("refused %1 to aircraft %2 (system ID shared by two aircraft) from %3")
+                     .arg(Tak::verbName(cmd.verb)).arg(veh->id()).arg(source));
+        } else if (stale && armsOrMoves) {
+            r.msg = QStringLiteral("link lost");
+            _log(QStringLiteral("refused %1 to aircraft %2 (link lost) from %3")
+                     .arg(Tak::verbName(cmd.verb)).arg(veh->id()).arg(source));
+        } else if (takeoffNeedsArm) {
             r.msg = TakPolicy::takeoffNeedsArmRefusal();
             _log(QStringLiteral("refused TKOFF to aircraft %1 (ARM off, aircraft not armed) from %2")
                      .arg(veh->id()).arg(source));
@@ -2804,7 +2876,14 @@ TakManager::DispatchResult TakManager::_execute(const Tak::Command &cmd, double 
         anySent = anySent || (r.ok && !alreadyArmed);
         notes << QStringLiteral("%1 %2").arg(veh->id()).arg(r.msg);
         sentCount += (r.ok && !alreadyArmed) ? 1 : 0;
-        sent << TakPolicy::sentResultText(cmd.verb, r.ok, r.msg, alreadyArmed && r.ok);
+        QString sentText = TakPolicy::sentResultText(cmd.verb, r.ok, r.msg, alreadyArmed && r.ok);
+        if (stale && r.ok && !alreadyArmed) {
+            sentText += QStringLiteral(", link lost when sent");
+        }
+        if (duplicated && recovery && r.ok) {
+            sentText += QStringLiteral(", on every link of system ID %1 (shared by two aircraft)").arg(veh->id());
+        }
+        sent << sentText;
         labels << _targetLabel(veh);
         sysids << veh->id();
     }

@@ -82,6 +82,48 @@ Item {
         property real rightEdgeCenterInset: rightEdgeTopInset
     }
 
+    // RotorLab GC (G116): the vehicle strip, top center, only with two or more
+    // aircraft connected. With one aircraft nothing here loads and the Fly view
+    // is as it was. QGC's guided confirmation draws over it (z top-most).
+    Loader {
+        id:                         vehicleStripLoader
+        anchors.top:                parent.top
+        anchors.topMargin:          _layoutMargin
+        anchors.horizontalCenter:   parent.horizontalCenter
+        active:                     SwarmControl.stripVisible && !QGroundControl.videoManager.fullScreen
+        source:                     "qrc:/custom/swarm/VehicleStrip.qml"
+        onLoaded: {
+            item.maximumWidth = Qt.binding(function() {
+                return Math.max(ScreenTools.defaultFontPixelWidth * 30,
+                                _root.width - (topRightPanel.visible ? topRightPanel.width : topRightColumnLayout.width) * 2 - _layoutMargin * 4)
+            })
+        }
+    }
+
+    // RotorLab GC (G116 R3): joystick and RC-override output held after a
+    // removal made another aircraft active. Always shown while the hold is on,
+    // with one aircraft or several, strip or no strip; it cannot be dismissed.
+    // Confirming here, or picking an aircraft, releases the hold.
+    QGCButton {
+        id:                         joystickHeldButton
+        anchors.top:                vehicleStripLoader.bottom
+        anchors.topMargin:          _layoutMargin
+        anchors.horizontalCenter:   parent.horizontalCenter
+        z:                          QGroundControl.zOrderTopMost
+        visible:                    SwarmControl.manualControlHeld
+        primary:                    true
+        text: {
+            SwarmControl.clock
+            return _activeVehicle
+                ? qsTr("Joystick held: confirm %1 is the aircraft to fly").arg(SwarmControl.vehicleName(_activeVehicle.id))
+                : qsTr("Joystick held: confirm the aircraft to fly")
+        }
+        Accessible.role:    Accessible.Button
+        Accessible.name:    text
+        activeFocusOnTab:   true
+        onClicked:          SwarmControl.confirmActiveVehicle()
+    }
+
     FlyViewTopRightColumnLayout {
         id:                 topRightColumnLayout
         anchors.margins:    _layoutMargin
@@ -116,7 +158,11 @@ Item {
 
     GuidedActionConfirm {
         anchors.margins:            _toolsMargin
-        anchors.top:                parent.top
+        // RotorLab GC (G116): below the vehicle strip and the joystick-held
+        // button when they show, so every card stays readable while a
+        // confirmation is open. Without them, at the top as in QGC.
+        anchors.top:                joystickHeldButton.visible ? joystickHeldButton.bottom
+                                    : (vehicleStripLoader.item ? vehicleStripLoader.bottom : parent.top)
         anchors.horizontalCenter:   parent.horizontalCenter
         z:                          QGroundControl.zOrderTopMost
         guidedController:           _guidedController

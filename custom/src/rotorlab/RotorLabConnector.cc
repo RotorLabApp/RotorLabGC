@@ -7,6 +7,7 @@
 #include "RotorLabConnector.h"
 #include "AirframeResolver.h"
 #include "Credential.h"
+#include "DjiLogSync.h"
 #include "FilingRules.h"
 #include "FlightSpool.h"
 #include "MissionLibrary.h"
@@ -23,6 +24,7 @@
 #include <QtCore/QDir>
 #include <QtCore/QFileInfo>
 #include <QtCore/QUuid>
+#include <QtCore/QVariantMap>
 
 #include "MultiVehicleManager.h"
 #include "net/LogCollector.h"
@@ -98,6 +100,35 @@ RotorLabConnector::RotorLabConnector(QObject *parent)
     connect(_missions, &MissionLibrary::failed,         this, &RotorLabConnector::_setStatus);
     connect(_roster,  &RotorLabRoster::readinessChanged, this, &RotorLabConnector::rosterChanged);
     _maxLogBytes = RotorLabFiling::kMaxLogBytes;
+
+    // G115: DJI flight logs from folders, on the same client and key. The
+    // crew screen's pick is read at the moment each log is spooled, frozen
+    // with it, and goes only with a log written after it was made.
+    _dji = new DjiLogSync(_client, this);
+    _dji->setCrewProvider([this]() {
+        DjiLogSync::CrewPick pick;
+        pick.pilotId = _pilotId;
+        pick.flightType = flightType();
+        pick.site = site();
+        pick.atMs = _crewPickAtMs;
+        return pick;
+    });
+    // Nothing scanned or sent while any aircraft is armed, as for log
+    // collection (_onActiveVehicleChanged).
+    connect(_flights, &FlightWatcher::armedChanged, _dji, &DjiLogSync::setFlying);
+    connect(_flights, &FlightWatcher::lostChanged, this, &RotorLabConnector::lostVehiclesChanged);
+    connect(_flights, &FlightWatcher::logMessage, this, &RotorLabConnector::_log);
+    connect(_flights, &FlightWatcher::landingUnseen, this, &RotorLabConnector::_onLandingUnseen);
+    _dji->setFlying(_flights->anyArmed());
+    connect(_dji, &DjiLogSync::changed,        this, &RotorLabConnector::queueChanged);
+    connect(_dji, &DjiLogSync::logMessage,     this, &RotorLabConnector::_log);
+    connect(_dji, &DjiLogSync::serverAnswered, this, &RotorLabConnector::_onServerAnswered);
+    connect(_dji, &DjiLogSync::keyRejected,    this, [this]() {
+        // The same as a 401 on any other call: the key problem is shown here.
+        _setError(tr("RotorLab rejected this Device Key. It may have been revoked "
+                     "by an organization admin under Organization, Integrations, Devices."));
+        _setState(KeyRejected);
+    });
     if (MultiVehicleManager *const mvm = MultiVehicleManager::instance()) {
         // A log waiting for its aircraft is collected once that aircraft is active.
         connect(mvm, &MultiVehicleManager::activeVehicleChanged,
@@ -151,6 +182,7 @@ RotorLabConnector::RotorLabConnector(QObject *parent)
     } else {
         _setState(NotConfigured);
     }
+    _updateDjiReady();
     // An aircraft may already be connected, with templates from the cache.
     QTimer::singleShot(3000, this, &RotorLabConnector::_maybeOfferPreflight);
 }
@@ -243,6 +275,7 @@ void RotorLabConnector::setEnabled(bool on)
         _log(QStringLiteral("disabled"));
         _refreshTimer.stop();
         _client->reset();
+        _dji->keyChanged();
         _setState(NotConfigured);
     }
     emit stateChanged();
@@ -393,6 +426,7 @@ void RotorLabConnector::_setState(State s)
         return;
     }
     _state = s;
+    _updateDjiReady();
 
     // The roster refresh runs only while connected. KEY_REJECTED stops and
     // stays stopped until a human acts: retrying a rejected key fills logs,
@@ -487,6 +521,9 @@ void RotorLabConnector::setKeyAndVerify(const QString &key)
     }
 
     _setError({});
+    // G115: answers still on their way were asked on the old key; a 401 from
+    // one must not mark this key refused.
+    _dji->keyChanged();
     _applyCredentials();
     emit identityChanged();
     _newKey = true;
@@ -529,6 +566,9 @@ void RotorLabConnector::verifyNow()
         // spool; without this a new or restored key would leave everything
         // waiting for Retry now.
         _spool->setFilingAllowed(true);
+        // ...and DJI logs, on a server that takes them (3.27.0 and later).
+        _dji->setServerVersion(version);
+        _dji->keyVerified();
         _log(QStringLiteral("verified against RotorLab %1").arg(version));
         _fetchUsage();
         _roster->fetchAll();
@@ -665,6 +705,7 @@ void RotorLabConnector::setCrew(int pilotId, const QString &pilotName, int asset
     _pilotId   = pilotId;
     _pilotName = pilotName;
     _assetId   = assetId;
+    _crewPickAtMs = QDateTime::currentMSecsSinceEpoch();
 
     // The sortie's crew, when the screen showed one for this aircraft: the
     // rest of the seats file as crew_rows, and its operating basis with them.
@@ -711,6 +752,7 @@ void RotorLabConnector::dismissCrewScreen()
     _recordHandoff(_pilotId, _pilotName, -1, QString());
     _pilotId = -1;
     _pilotName.clear();
+    _crewPickAtMs = QDateTime::currentMSecsSinceEpoch();
     _packSerials.clear();
     _crewScreenPending = false;
     _crewScreenOnDemand = false;
@@ -1023,6 +1065,22 @@ QJsonObject RotorLabConnector::_flightBody(const FlightWatcher::Flight &flight,
         b.insert(it.key(), it.value());
     }
     return b;
+}
+
+void RotorLabConnector::_onLandingUnseen(const FlightWatcher::Flight &flight)
+{
+    if (!enabled() || !configured()) {
+        return;
+    }
+    // Never filed with a made-up landing: a notice names the flight (its
+    // takeoff and aircraft) and stays until someone dismisses it.
+    QJsonObject which;
+    which[QStringLiteral("takeoff_at")] = flight.takeoffAt.toString(Qt::ISODate);
+    const QString name = _airframes->airframeName(flight.sysid);
+    which[QStringLiteral("asset_name")] = name.isEmpty() ? tr("Vehicle %1").arg(flight.sysid) : name;
+    _onFilingNotice(which, {}, { tr("Landing time unknown: the aircraft was out of contact when it "
+                                    "landed, so this flight was not filed. Add it in RotorLab with "
+                                    "its landing time.") });
 }
 
 void RotorLabConnector::_onFlightComplete(const FlightWatcher::Flight &flight)
@@ -1544,7 +1602,72 @@ void RotorLabConnector::fileChecklist(const QString &externalRef, int templateId
 
 // ---------------------------------------------------------------- the queue
 
-QString RotorLabConnector::queueText() const        { return _spool->summaryText(); }
+QString RotorLabConnector::queueText() const
+{
+    QString text = _spool->summaryText();
+    // G115: DJI flight logs waiting, on the same line.
+    const int dji = _dji ? _dji->waitingCount() : 0;
+    if (dji > 0) {
+        const QString more = tr("%n DJI flight log(s) waiting to send.", nullptr, dji);
+        text = text.isEmpty() ? more : text + QLatin1Char(' ') + more;
+    }
+    return text;
+}
+
+QString RotorLabConnector::resolvedAssetName(int sysid) const
+{
+    const QJsonArray registry = _roster->aircraftRaw();
+    if (registry.isEmpty()) {
+        return {};
+    }
+    MultiVehicleManager *const mvm = MultiVehicleManager::instance();
+    Vehicle *const v = mvm ? mvm->getVehicleById(sysid) : nullptr;
+    if (!v) {
+        return {};
+    }
+    const AirframeResolver::Match m = _airframes->resolve(v, registry);
+    if (m.assetId < 0) {
+        return {};
+    }
+    for (const QJsonValue &entry : registry) {
+        const QJsonObject a = entry.toObject();
+        if (a.value(QStringLiteral("id")).toInt() == m.assetId) {
+            return a.value(QStringLiteral("name")).toString().trimmed().left(kAssetNameMax);
+        }
+    }
+    return {};
+}
+
+QVariantList RotorLabConnector::lostVehicles() const
+{
+    QVariantList out;
+    for (const int sysid : _flights->lostWhileArmed()) {
+        const QString name = _airframes->airframeName(sysid);
+        const QString who = name.isEmpty() ? tr("Vehicle %1").arg(sysid) : name;
+        out << QVariantMap{
+            { QStringLiteral("sysid"), sysid },
+            { QStringLiteral("name"), who },
+            { QStringLiteral("text"), tr("%1 was lost while armed. Sync and other uploads wait until "
+                                         "it is back or you confirm it has landed.").arg(who) },
+        };
+    }
+    return out;
+}
+
+void RotorLabConnector::confirmLanded(int sysid)
+{
+    _flights->confirmLanded(sysid);
+}
+
+int RotorLabConnector::djiLogsWaiting() const { return _dji ? _dji->waitingCount() : 0; }
+
+void RotorLabConnector::_updateDjiReady()
+{
+    if (_dji) {
+        _dji->setConnectorReady(enabled() && configured() && _state != NotConfigured
+                                && _state != KeyRejected);
+    }
+}
 QString RotorLabConnector::queueLastAttempt() const { return _spool->lastAttemptText(); }
 int     RotorLabConnector::queuePending() const     { return _spool->pendingCount(); }
 int     RotorLabConnector::queueNeedsAttention() const { return _spool->needsAttentionCount(); }
@@ -1628,6 +1751,7 @@ bool RotorLabConnector::_handleCommon(const HttpReply &r)
 void RotorLabConnector::disconnectFromRotorLab()
 {
     _client->reset();
+    _dji->keyChanged();         // its records are kept, like the spool
     _refreshTimer.stop();
     RotorLabStore::clearAll();      // keeps the spool
     // ...and the notices about flights already filed: they are about records

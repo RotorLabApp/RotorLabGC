@@ -19,6 +19,8 @@
 
 #include "net/HttpClient.h"
 
+#include <QtCore/QStringList>
+
 class RotorLabClient : public HttpClient
 {
     Q_OBJECT
@@ -72,4 +74,22 @@ public:
     /// order against each affected aircraft, so asking for bulletins as well
     /// lists the same obligation twice. See RotorLabRoster::readinessFor().
     void getWorkorders(Handler done);
+
+    // --- DJI flight log sync (RotorLab 3.27.0; G115) ---
+    //
+    // These routes take a Device Key that names the `logsync` area.
+
+    /// Open jobs, operating areas, flight purposes and the sync settings,
+    /// each stamped with `as_of`.
+    void getPicklists(Handler done);
+    /// POST /api/v1/logs/have {"sha256": [...]}: which of these logs the
+    /// organization already holds. At most 1000 hashes a call.
+    void postLogsHave(const QStringList &sha256s, Handler done);
+    /// GET /api/v1/logs/sync: this device's latest answers, newest first.
+    void getLogSync(int limit, Handler done);
+    /// POST /api/v1/logs?<query>: one DJI flight record as raw bytes,
+    /// streamed from disk. `query` is already percent-encoded
+    /// (DjiLogSync::uploadQuery()).
+    QNetworkReply *postDjiLog(const QString &query, const QString &filePath,
+                              Handler done, Progress progress = {});
 };

@@ -17,6 +17,7 @@
 #ifdef QGC_CUSTOM_BUILD
 #include "ConnectorIntegrationTest.h"
 #include "CredentialTest.h"
+#include "DjiLogSyncTest.h"
 #include "FleetEnrollTest.h"
 #include "LicenseLinkGateTest.h"
 #include "LicenseRecheckTest.h"
@@ -32,6 +33,7 @@
 #include "RotorLabRosterTest.h"
 #include "RotorLabSpoolTest.h"
 #include "RunGuardTest.h"
+#include "SwarmControlTest.h"
 #include "TakEnrollWireTest.h"
 #include "TakManagerTest.h"
 #include "TakMarkerTest.h"
@@ -187,6 +189,7 @@ int runTests(bool stress, QStringView unitTestOptions)
 #ifdef QGC_CUSTOM_BUILD
     UT_REGISTER_TEST_STANDALONE(ConnectorIntegrationTest)
     UT_REGISTER_TEST(CredentialTest)
+    UT_REGISTER_TEST(DjiLogSyncTest)
     UT_REGISTER_TEST(FleetEnrollTest)
     UT_REGISTER_TEST(LicenseLinkGateTest)
     UT_REGISTER_TEST(LicenseRecheckTest)
@@ -202,6 +205,7 @@ int runTests(bool stress, QStringView unitTestOptions)
     UT_REGISTER_TEST(RotorLabRosterTest)
     UT_REGISTER_TEST(RotorLabSpoolTest)
     UT_REGISTER_TEST(RunGuardTest)
+    UT_REGISTER_TEST(SwarmControlTest)
     UT_REGISTER_TEST(TakEnrollWireTest)
     UT_REGISTER_TEST(TakManagerTest)
     UT_REGISTER_TEST(TakMarkerTest)

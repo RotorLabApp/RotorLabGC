@@ -181,7 +181,7 @@ Linux only (the AppImage, built on Ubuntu 22.04):
     GNU LGPL v2.1 or later (licenses/LGPL-2.1.txt):
       libpulse0 1:15.99.1+dfsg1-1ubuntu2.2 (pulseaudio; libpulse and
         libpulsecommon)
-      libsndfile1 1.0.31-2ubuntu0.2 (libsndfile)
+      libsndfile1 1.0.31-2ubuntu0.3 (libsndfile)
       libgcrypt20 1.9.4-3ubuntu3.3
       libsystemd0 249.11-0ubuntu3.23 (systemd)
       libapparmor1 3.0.4-2ubuntu2.5 (apparmor)

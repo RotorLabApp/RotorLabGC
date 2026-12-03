@@ -29,6 +29,7 @@ private slots:
     void _signAndUnicodeSpaceRefused();
     void _gotoOneAircraftKnownPoint();
     void _takeoffHeldToArmSwitch();
+    void _staleAircraftArmRefusedRtlSent();
     void _emptyPrefixShown();
     void _floodBounded();
     void _rateLimited();

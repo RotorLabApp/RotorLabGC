@@ -401,6 +401,17 @@ ApplicationWindow {
             source:                     "qrc:/custom/tak/RemoteCommandBanner.qml"
         }
 
+        // RotorLab GC (G116): per-aircraft alerts with two or more aircraft
+        // connected (link, battery, a mode change GC did not ask for, a disarm
+        // in flight, a landing). Each names its aircraft and is dismissed by the
+        // operator. Informs only; it never changes the active vehicle.
+        Loader {
+            anchors.horizontalCenter:   parent.horizontalCenter
+            active:                     SwarmControl.alerts.length > 0
+            visible:                    active && _flyViewShowing
+            source:                     "qrc:/custom/swarm/SwarmAlertBanner.qml"
+        }
+
         // RotorLab GC: one line while ATAK command markers are being dropped
         // (same counts as the TAK page notice; clears a minute after the last
         // drop). Fly view only, like the banner above (5.1.2 review L2).

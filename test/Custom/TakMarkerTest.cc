@@ -5,6 +5,8 @@
 #include "tak/TakPolicy.h"
 #include "tak/TakManager.h"
 #include "fleet/GuidedDispatch.h"
+#include "swarm/SwarmControl.h"
+#include "MockLink.h"
 #include "MultiVehicleManager.h"
 #include "QmlObjectListModel.h"
 #include "Vehicle.h"
@@ -797,6 +799,60 @@ void TakMarkerTest::_takeoffHeldToArmSwitch()
     QVERIFY(!g.ok);
     QCOMPARE(g.detail, QStringLiteral("GOTO needs a position"));
 
+    _vehicle->setArmed(false, false);
+    _disconnectMockLink();
+}
+
+// G116 M7: with the aircraft's link stale, ARM (and TKOFF, GOTO, GUIDED, ALT)
+// is not sent, with "link lost" in the list and the command log. RTL is still
+// sent as a recovery attempt, and its result says the link was lost.
+void TakMarkerTest::_staleAircraftArmRefusedRtlSent()
+{
+    _connectMockLink(MAV_AUTOPILOT_PX4);
+    QVERIFY(_vehicle);
+    const int id = _vehicle->id();
+    _vehicle->setArmed(true, false);
+    QTRY_VERIFY_WITH_TIMEOUT(_vehicle->armed(), 10000);
+
+    TakManager tak;
+    readAll(tak);
+    tak._c2Allowed = true;
+    tak.setC2Armed(true);
+    tak._verbArm   = true;
+    tak._verbRtl   = true;
+
+    SwarmControl *const swarm = SwarmControl::instance();
+    QVERIFY(!swarm->linkStale(id));
+    MockLink *const mock = qobject_cast<MockLink *>(_mockLink);
+    QVERIFY(mock);
+    mock->clearReceivedMavCommandCounts();
+    mock->setCommLost(true);
+    QTRY_VERIFY_WITH_TIMEOUT(swarm->linkStale(id), 10000);
+
+    Ev arm;
+    arm.uid  = QStringLiteral("stale-arm");
+    arm.name = QStringLiteral("ARM RLTEST-%1").arg(id);
+    tak._handleMarker(xml(arm));
+    QCOMPARE(int(tak.remoteCommands().size()), 1);
+    QVariantMap e = tak.remoteCommands().first().toMap();
+    QCOMPARE(e.value(QStringLiteral("result")).toString(), QStringLiteral("Not sent: link lost"));
+    QVERIFY(!e.value(QStringLiteral("sent")).toBool());
+    QCOMPARE(lastLogLine(tak.commandLogPath()).value(QStringLiteral("result")).toString(),
+             QStringLiteral("Not sent: link lost"));
+    QCOMPARE(mock->receivedMavCommandCount(MAV_CMD_COMPONENT_ARM_DISARM), 0);
+
+    Ev rtl;
+    rtl.uid  = QStringLiteral("stale-rtl");
+    rtl.name = QStringLiteral("RTL RLTEST-%1").arg(id);
+    tak._handleMarker(xml(rtl));
+    QCOMPARE(int(tak.remoteCommands().size()), 2);
+    e = tak.remoteCommands().first().toMap();
+    QVERIFY2(e.value(QStringLiteral("result")).toString().endsWith(QStringLiteral(", link lost when sent")),
+             qPrintable(e.value(QStringLiteral("result")).toString()));
+    QVERIFY(e.value(QStringLiteral("sent")).toBool());
+
+    mock->setCommLost(false);
+    QTRY_VERIFY_WITH_TIMEOUT(!swarm->linkStale(id), 10000);
     _vehicle->setArmed(false, false);
     _disconnectMockLink();
 }

@@ -122,6 +122,15 @@ void FleetTelemetry::_watch(Vehicle *vehicle)
     });
 }
 
+QString FleetTelemetry::_vehicleName(int sysid)
+{
+    // G116: the same name as the strip, the confirmations, the alerts and TAK.
+    if (TakManager *tak = TakManager::instance()) {
+        return tak->vehicleName(sysid);
+    }
+    return QStringLiteral("Vehicle %1").arg(sysid);
+}
+
 QString FleetTelemetry::flightRefForChecklist(const QString &kind, int sysid,
                                                const QJsonObject &runContext)
 {
@@ -137,7 +146,7 @@ QString FleetTelemetry::flightRefForChecklist(const QString &kind, int sysid,
             state.insert(QStringLiteral("pending"), true);
             state.insert(QStringLiteral("started"), 0);
             state.insert(QStringLiteral("details"), runContext);
-            state.insert(QStringLiteral("vehicle"), QStringLiteral("Vehicle %1").arg(sysid));
+            state.insert(QStringLiteral("vehicle"), _vehicleName(sysid));
             FleetStore::setFlightState(sysid, state);
         }
     }
@@ -149,13 +158,6 @@ QJsonObject FleetTelemetry::buildReport(const QJsonObject &runContext, int maxSa
     QJsonObject report;
     QJsonArray samples;
     QJsonArray completed;
-    QHash<int, QVariantMap> fleet;
-    if (TakManager *tak = TakManager::instance()) {
-        for (const QVariant &row : tak->fleetModel()) {
-            const QVariantMap entry = row.toMap();
-            fleet.insert(entry.value(QStringLiteral("sysid")).toInt(), entry);
-        }
-    }
 
     MultiVehicleManager *manager = MultiVehicleManager::instance();
     QmlObjectListModel *vehicles = manager ? manager->vehicles() : nullptr;
@@ -177,16 +179,14 @@ QJsonObject FleetTelemetry::buildReport(const QJsonObject &runContext, int maxSa
             if (ref.isEmpty() || state.value(QStringLiteral("completed")).toBool()) {
                 ref = newFlightRef();
             }
-            const QString callsign =
-                fleet.value(sysid).value(QStringLiteral("callsign")).toString();
             state.insert(QStringLiteral("ref"), ref);
             state.insert(QStringLiteral("active"), true);
             state.insert(QStringLiteral("pending"), false);
             state.insert(QStringLiteral("completed"), false);
             state.insert(QStringLiteral("started"), double(now.toSecsSinceEpoch()));
             state.insert(QStringLiteral("details"), runContext);
-            state.insert(QStringLiteral("vehicle"),
-                         callsign.isEmpty() ? QStringLiteral("Vehicle %1").arg(sysid) : callsign);
+            // G116: the one name the station uses for this aircraft.
+            state.insert(QStringLiteral("vehicle"), _vehicleName(sysid));
             state.insert(QStringLiteral("uid"), _uidBySysid.value(sysid));
             FleetStore::setFlightState(sysid, state);
         } else if (ended) {
@@ -198,9 +198,10 @@ QJsonObject FleetTelemetry::buildReport(const QJsonObject &runContext, int maxSa
 
         QJsonObject sample;
         sample.insert(QStringLiteral("at"), now.toString(Qt::ISODateWithMs));
+        // A flight keeps the name it armed under; otherwise the current one (G116).
         sample.insert(QStringLiteral("vehicle"),
-                      state.value(QStringLiteral("vehicle"))
-                          .toString(QStringLiteral("Vehicle %1").arg(sysid)).left(80));
+                      ((armed || ended) ? state.value(QStringLiteral("vehicle")).toString(_vehicleName(sysid))
+                                        : _vehicleName(sysid)).left(80));
         sample.insert(QStringLiteral("armed"), armed);
         if (!ref.isEmpty() && (armed || ended)) {
             sample.insert(QStringLiteral("flight_ref"), ref);

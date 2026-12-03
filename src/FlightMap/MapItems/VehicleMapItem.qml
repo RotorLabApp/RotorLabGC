@@ -144,7 +144,8 @@ MapQuickItem {
             property string vehicleLabelText: visible ?
                                                   (_adsbVehicle ?
                                                        QGroundControl.unitsConversion.metersToAppSettingsVerticalDistanceUnits(altitude).toFixed(0) + " " + QGroundControl.unitsConversion.appSettingsHorizontalDistanceUnitsString + "\n" + callsign :
-                                                       (_multiVehicle ? qsTr("Vehicle %1").arg(vehicle.id) : "")) :
+                                                       // RotorLab GC (G116): the one name per aircraft, as in the strip.
+                                                       (_multiVehicle ? (SwarmControl.clock, SwarmControl.vehicleName(vehicle.id)) : "")) :
                                                   ""
 
         }

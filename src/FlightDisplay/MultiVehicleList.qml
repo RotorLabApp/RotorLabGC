@@ -168,7 +168,7 @@ Item {
                     }
 
                     QGCLabel {
-                        text:                 _vehicle ? _vehicle.id : ""
+                        text:                 _vehicle ? (SwarmControl.clock, SwarmControl.vehicleName(_vehicle.id)) : ""   // G116: one name per aircraft
                         font.pointSize:       ScreenTools.largeFontPointSize
                         color:                qgcPal.text
                         Layout.alignment:     Qt.AlignHCenter

@@ -15,6 +15,10 @@ Rectangle {
 
     signal accept   ///< Action confirmed
 
+    Accessible.role:        Accessible.Button
+    Accessible.name:        confirmText
+    Accessible.description: qsTr("Slide, or hold the space bar, to confirm")
+
     property string confirmText                         ///< Text for slider
     property alias  fontPointSize: label.font.pointSize ///< Point size for text
 
@@ -24,7 +28,9 @@ Rectangle {
     property real _dragStopX:                   _root.width - (_diameter + _border)
 
     Keys.onSpacePressed: (event) => {
-        if (visible && event.modifiers === Qt.NoModifier && !sliderDragArea.drag.active) {
+        // RotorLab GC (G116): a held key repeats; only a fresh press starts the
+        // slide, so one press cannot confirm a confirmation that follows another.
+        if (visible && event.modifiers === Qt.NoModifier && !event.isAutoRepeat && !sliderDragArea.drag.active) {
             event.accepted = true
             sliderAnimation.start()
         }

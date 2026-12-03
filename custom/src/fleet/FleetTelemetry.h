@@ -33,6 +33,7 @@ private slots:
 
 private:
     void _watch(Vehicle *vehicle);
+    static QString _vehicleName(int sysid);
 
     QHash<int, QString> _uidBySysid;
 };

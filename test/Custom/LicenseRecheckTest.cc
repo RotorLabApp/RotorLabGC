@@ -198,3 +198,49 @@ void LicenseRecheckTest::_lateLaunchReplyWhileConnectedOnlyNotes()
     QVERIFY(recordStored());
     QVERIFY(lm._inSession);
 }
+
+// G114: a RotorLab Connector Device Key is told apart from a license key by
+// its `rl_` prefix, in any case, after trimming. Nothing else is one.
+void LicenseRecheckTest::_deviceKeyClassifier()
+{
+    QVERIFY(LicenseManager::isDeviceKey(QStringLiteral("rl_test_0000")));
+    QVERIFY(LicenseManager::isDeviceKey(QStringLiteral("  RL_test_0000  ")));
+    QVERIFY(LicenseManager::isDeviceKey(QStringLiteral("Rl_")));
+    QVERIFY(LicenseManager::isDeviceKey(QStringLiteral("\trL_test_0000\n")));
+    // A byte order mark or a zero-width space pasted in front of it.
+    QVERIFY(LicenseManager::isDeviceKey(QStringLiteral("﻿rl_test_0000")));
+    QVERIFY(LicenseManager::isDeviceKey(QStringLiteral(" ​rl_test_0000")));
+    QVERIFY(!LicenseManager::isDeviceKey(QString()));
+    QVERIFY(!LicenseManager::isDeviceKey(QStringLiteral("RLGC-TEST-0000-0000")));
+    QVERIFY(!LicenseManager::isDeviceKey(QStringLiteral("TEST-0000-0000-0001")));
+    QVERIFY(!LicenseManager::isDeviceKey(QStringLiteral("rl-test-0000")));
+    QVERIFY(!LicenseManager::isDeviceKey(QStringLiteral("xrl_test_0000")));
+    QVERIFY(!LicenseManager::isDeviceKey(QStringLiteral("r l_test")));
+
+    // The words the gate and the settings page show.
+    QVERIFY(LicenseManager::deviceKeyText().contains(QStringLiteral("Device Key for the RotorLab Connector")));
+    QVERIFY(LicenseManager::deviceKeyText().contains(QStringLiteral("RLGC-")));
+    QVERIFY(LicenseManager::keyHintText().contains(QStringLiteral("RLGC-")));
+    QVERIFY(LicenseManager::keyHintText().contains(QStringLiteral("rl_")));
+    for (const QString &t : {LicenseManager::deviceKeyText(), LicenseManager::keyHintText()}) {
+        QVERIFY2(!t.contains(QChar(0x2014)), qPrintable(t));     // no em dash
+        QVERIFY2(!t.contains(QLatin1Char('\n')), qPrintable(t));
+    }
+}
+
+// G114: activate() with a Device Key says which key activates GC and sends
+// nothing: not busy, no reply pending, nothing stored.
+void LicenseRecheckTest::_deviceKeyIsNeverSent()
+{
+    LicenseManager lm;
+    lm.activate(QStringLiteral("  rl_test_0000  "));
+    QVERIFY(!lm.busy());
+    QCOMPARE(lm.statusText(), LicenseManager::deviceKeyText());
+    QVERIFY(!lm.activated());
+    QVERIFY(lm._key.isEmpty());
+    QVERIFY(!recordStored());
+
+    lm.activate(QStringLiteral("RL_TEST_0000"));
+    QVERIFY(!lm.busy());
+    QCOMPARE(lm.statusText(), LicenseManager::deviceKeyText());
+}

@@ -1652,6 +1652,8 @@ bool Vehicle::setFlightModeCustom(const QString& flightMode, uint8_t* base_mode,
 
 void Vehicle::setFlightMode(const QString& flightMode)
 {
+    _lastFlightModeRequestMs = QDateTime::currentMSecsSinceEpoch();   // G116
+
     uint8_t     base_mode;
     uint32_t    custom_mode;
 
@@ -3913,6 +3915,12 @@ void Vehicle::clearAllParamMapRC(void)
 
 void Vehicle::sendJoystickDataThreadSafe(float roll, float pitch, float yaw, float thrust, quint16 buttons)
 {
+    // RotorLab GC (G116): held after a removal made another aircraft active,
+    // until the operator confirms it.
+    if (MultiVehicleManager::instance()->manualControlHeld()) {
+        return;
+    }
+
     SharedLinkInterfacePtr sharedLink = vehicleLinkManager()->primaryLink().lock();
     if (!sharedLink) {
         qCDebug(VehicleLog)<< "sendJoystickDataThreadSafe: primary link gone!";

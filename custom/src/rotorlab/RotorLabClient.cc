@@ -6,6 +6,7 @@
 
 #include "RotorLabClient.h"
 
+#include <QtCore/QJsonArray>
 #include <QtCore/QStringList>
 #include <QtCore/QUrl>
 
@@ -106,4 +107,30 @@ QNetworkReply *RotorLabClient::postFlightLog(int flightId, const QString &filePa
         .arg(flightId)
         .arg(QString::fromUtf8(QUrl::toPercentEncoding(displayName)));
     return postFile(path, filePath, std::move(done), std::move(progress));
+}
+
+void RotorLabClient::getPicklists(Handler done)
+{
+    get(QStringLiteral("/api/v1/picklists"), std::move(done));
+}
+
+void RotorLabClient::postLogsHave(const QStringList &sha256s, Handler done)
+{
+    post(QStringLiteral("/api/v1/logs/have"),
+         { { QStringLiteral("sha256"), QJsonArray::fromStringList(sha256s) } },
+         std::move(done), 30000);
+}
+
+void RotorLabClient::getLogSync(int limit, Handler done)
+{
+    get(QStringLiteral("/api/v1/logs/sync?limit=%1").arg(limit), std::move(done));
+}
+
+QNetworkReply *RotorLabClient::postDjiLog(const QString &query, const QString &filePath,
+                                         Handler done, Progress progress)
+{
+    // The raw record, streamed from disk by postFile(), with an idle timeout
+    // rather than a deadline: a large record over a slow link still finishes.
+    return postFile(QStringLiteral("/api/v1/logs?") + query, filePath, std::move(done),
+                    std::move(progress));
 }
