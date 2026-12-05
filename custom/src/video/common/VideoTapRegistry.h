@@ -20,6 +20,8 @@ class VideoTapRegistry
 {
 public:
     static void noteReceiver(VideoReceiver *receiver);
+    /// The receiver with this name, or null (G118).
+    static VideoReceiver *receiver(const QString &receiverName = QStringLiteral("videoContent"));
     /// The tap of the receiver with this name, or null.
     static VideoPacketTap *tap(const QString &receiverName = QStringLiteral("videoContent"));
 };

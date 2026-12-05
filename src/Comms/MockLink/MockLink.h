@@ -19,6 +19,7 @@
 #include <QtCore/QLoggingCategory>
 #include <QtCore/QMap>
 #include <QtCore/QMutex>
+#include <QtCore/QRecursiveMutex>
 #include <QtPositioning/QGeoCoordinate>
 
 class MockLinkFTP;
@@ -84,6 +85,22 @@ public:
     bool missionBusyStaleTransfer() const { return _missionItemHandler->busyStaleTransfer(); }
     int missionCancelAckCount() const { return _missionItemHandler->cancelAckCount(); }
     int missionCountCount() const { return _missionItemHandler->missionCountCount(); }
+    int missionSetCurrentCount() const { return _missionItemHandler->missionSetCurrentCount(); }
+    int lastMissionSetCurrentSeq() const { return _missionItemHandler->lastMissionSetCurrentSeq(); }
+
+    /// How MAV_CMD_DO_SET_MISSION_CURRENT is answered (G117 tests). Accept
+    /// sends MISSION_CURRENT with the item; the MISSION_SET_CURRENT message
+    /// always does.
+    enum SetMissionCurrentMode_t {
+        SetMissionCurrentAccept,
+        SetMissionCurrentDeny,
+        SetMissionCurrentDrop,          ///< no answer at all
+        SetMissionCurrentUnsupported,
+    };
+    void setSetMissionCurrentMode(SetMissionCurrentMode_t mode) { _setMissionCurrentMode = mode; }
+    int lastSetMissionCurrentCommandSeq() const { return _lastSetMissionCurrentCommandSeq; }
+    /// Sends MISSION_CURRENT for `seq`.
+    void sendMissionCurrent(int seq);
 
     /// Returns the filename for the simulated log file. Only available after a download is requested.
     QString logDownloadFile() const { return _logDownloadFilename; }
@@ -128,6 +145,9 @@ private slots:
     void _writeBytesQueued(const QByteArray &bytes);
 
 private:
+    std::atomic<int> _setMissionCurrentMode{SetMissionCurrentAccept};
+    std::atomic<int> _lastSetMissionCurrentCommandSeq{-1};
+
     typedef struct {
         const char *name;
         uint8_t standard_mode;
@@ -224,6 +244,12 @@ private:
 
     uint8_t _mavlinkAuxChannel = std::numeric_limits<uint8_t>::max();
     QMutex _mavlinkAuxMutex;
+    /// RotorLab GC: held by each of the worker thread's tasks, and while the
+    /// connected state changes. disconnect() returns from it only when no task
+    /// is packing, and none packs afterwards, so LinkManager never frees the
+    /// MAVLink channel under the worker. A task only emits to the main thread
+    /// through queued connections and never waits on it.
+    QRecursiveMutex _workerMutex;
 
     bool _connected = false;
     bool _inNSH = false;

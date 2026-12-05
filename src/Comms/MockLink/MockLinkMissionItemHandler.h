@@ -102,6 +102,10 @@ public:
     /// Number of MISSION_COUNT messages received from the ground station
     int missionCountCount() const { return _missionCountCount; }
 
+    /// MISSION_SET_CURRENT messages received, and the last seq asked for (-1: none)
+    int missionSetCurrentCount() const { return _missionSetCurrentCount; }
+    int lastMissionSetCurrentSeq() const { return _lastMissionSetCurrentSeq; }
+
 private slots:
     void _missionItemResponseTimeout();
 
@@ -144,5 +148,7 @@ private:
     std::atomic<bool> _dropNextCancel{false};
     std::atomic<int> _cancelAckCount{0};
     std::atomic<int> _missionCountCount{0};
+    std::atomic<int> _missionSetCurrentCount{0};
+    std::atomic<int> _lastMissionSetCurrentSeq{-1};
 };
 

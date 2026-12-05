@@ -56,7 +56,23 @@ double factDouble(FactGroup *fg, const char *name)
 
 bool sane(double v) { return !std::isnan(v) && !std::isinf(v); }
 
+FlightWatcher::SortieSource &sortieSourceSlot()
+{
+    static FlightWatcher::SortieSource source;
+    return source;
+}
+
 } // namespace
+
+void FlightWatcher::setSortieSource(SortieSource source)
+{
+    sortieSourceSlot() = std::move(source);
+}
+
+FlightWatcher::SortieSource FlightWatcher::currentSortieSource()
+{
+    return sortieSourceSlot();
+}
 
 FlightWatcher::FlightWatcher(QObject *parent)
     : QObject(parent)
@@ -237,6 +253,7 @@ void FlightWatcher::_endUnseen(int sysid, const QString &why)
         f.lat            = live.lat;
         f.lon            = live.lon;
         f.hasPosition    = live.hasPosition;
+        f.sortieId       = live.sortieId;
         emit landingUnseen(f);
     }
     emit armedChanged(_armedCount > 0);
@@ -303,6 +320,24 @@ void FlightWatcher::_setArmed(int sysid, bool armed, const QGeoCoordinate &armed
         ++_armedCount;
         _settleTimer.stop();            // this is the same flight continuing
 
+        // G117 (review M1): a re-arm inside the window is the same flight
+        // only when the aircraft flies the same RotorLab sortie. With another
+        // pulled leg on board now (another aircraft may hold the window open
+        // for any length of time), the earlier flight ends here and a new
+        // one begins. Without a sortie on either side nothing changes.
+        if (live.takeoffAt.isValid() && live.landingAt.isValid()) {
+            const SortieSource &source = sortieSourceSlot();
+            const QString now = source ? source(sysid) : QString();
+            if (now != live.sortieId) {
+                emit logMessage(QStringLiteral("vehicle %1 re-armed with another RotorLab sortie (%2, was %3): "
+                                               "a new flight")
+                                    .arg(sysid).arg(now.isEmpty() ? QStringLiteral("none") : now,
+                                                    live.sortieId.isEmpty() ? QStringLiteral("none") : live.sortieId));
+                _closeFlight(sysid, live);
+                _persistPending(/*closed*/ true);
+            }
+        }
+
         if (!live.takeoffAt.isValid()) {
             // A fresh sortie. QGC stores no takeoff time anywhere, so this is
             // the only record of it.
@@ -311,6 +346,12 @@ void FlightWatcher::_setArmed(int sysid, bool armed, const QGeoCoordinate &armed
             live.maxDistanceM = 0;
             live.accumulatedS = 0;
             live.hasPosition  = false;
+            // G117: the pulled leg on board as the flight begins, if any.
+            const SortieSource &source = sortieSourceSlot();
+            live.sortieId     = source ? source(sysid) : QString();
+            if (!live.sortieId.isEmpty()) {
+                emit logMessage(QStringLiteral("vehicle %1 flies RotorLab sortie %2").arg(sysid).arg(live.sortieId));
+            }
         }
         live.landingAt = {};
         if (!_sampler.isActive()) {
@@ -382,33 +423,39 @@ void FlightWatcher::_settle()
         if (live.armed || !live.takeoffAt.isValid() || !live.landingAt.isValid()) {
             continue;
         }
-
-        const double durationS = live.accumulatedS;
-        if (durationS >= kMinFlightS) {
-            Flight f;
-            f.sysid        = it.key();
-            f.takeoffAt    = live.takeoffAt;
-            f.landingAt    = live.landingAt;
-            f.durationS    = durationS;
-            f.maxHeightM   = live.maxHeightM;
-            f.maxDistanceM = live.maxDistanceM;
-            f.lat          = live.lat;
-            f.lon          = live.lon;
-            f.hasPosition  = live.hasPosition;
-            qCDebug(FlightWatcherLog) << "flight complete on sysid" << f.sysid
-                                      << durationS << "s";
-            emit flightComplete(f);
-        } else {
-            qCDebug(FlightWatcherLog) << "ignoring a" << durationS
-                                      << "s arm on sysid" << it.key();
-        }
-
-        // Reset for the next sortie.
-        live.takeoffAt = {};
-        live.landingAt = {};
-        live.accumulatedS = 0;
+        _closeFlight(it.key(), live);
     }
     _persistPending();
+}
+
+void FlightWatcher::_closeFlight(int sysid, Live &live)
+{
+    const double durationS = live.accumulatedS;
+    if (durationS >= kMinFlightS) {
+        Flight f;
+        f.sysid        = sysid;
+        f.takeoffAt    = live.takeoffAt;
+        f.landingAt    = live.landingAt;
+        f.durationS    = durationS;
+        f.maxHeightM   = live.maxHeightM;
+        f.maxDistanceM = live.maxDistanceM;
+        f.lat          = live.lat;
+        f.lon          = live.lon;
+        f.hasPosition  = live.hasPosition;
+        f.sortieId     = live.sortieId;
+        qCDebug(FlightWatcherLog) << "flight complete on sysid" << f.sysid
+                                  << durationS << "s";
+        emit flightComplete(f);
+    } else {
+        qCDebug(FlightWatcherLog) << "ignoring a" << durationS
+                                  << "s arm on sysid" << sysid;
+    }
+
+    // Reset for the next sortie.
+    live.takeoffAt = {};
+    live.landingAt = {};
+    live.accumulatedS = 0;
+    live.sortieId.clear();
 }
 
 // ------------------------------------------------------- the re-arm window on disk
@@ -436,6 +483,9 @@ bool FlightWatcher::savePending(const QString &path, const QList<Flight> &flight
         o[QStringLiteral("lat")]            = f.lat;
         o[QStringLiteral("lon")]            = f.lon;
         o[QStringLiteral("has_position")]   = f.hasPosition;
+        if (!f.sortieId.isEmpty()) {
+            o[QStringLiteral("sortie_id")]  = f.sortieId;
+        }
         arr.append(o);
     }
     QDir().mkpath(QFileInfo(path).absolutePath());
@@ -470,6 +520,7 @@ QList<FlightWatcher::Flight> FlightWatcher::loadPending(const QString &path)
         f.lat          = o.value(QStringLiteral("lat")).toDouble();
         f.lon          = o.value(QStringLiteral("lon")).toDouble();
         f.hasPosition  = o.value(QStringLiteral("has_position")).toBool();
+        f.sortieId     = o.value(QStringLiteral("sortie_id")).toString();
         f.recovered    = true;
         if (f.takeoffAt.isValid() && f.landingAt.isValid()) {
             out << f;
@@ -478,7 +529,7 @@ QList<FlightWatcher::Flight> FlightWatcher::loadPending(const QString &path)
     return out;
 }
 
-void FlightWatcher::_persistPending()
+void FlightWatcher::_persistPending(bool closed)
 {
     QList<Flight> pending;
     for (auto it = _live.cbegin(); it != _live.cend(); ++it) {
@@ -498,9 +549,10 @@ void FlightWatcher::_persistPending()
         f.lat          = live.lat;
         f.lon          = live.lon;
         f.hasPosition  = live.hasPosition;
+        f.sortieId     = live.sortieId;
         pending << f;
     }
-    if (pending.isEmpty() && _armedCount > 0) {
+    if (pending.isEmpty() && _armedCount > 0 && !closed) {
         return;     // flying again inside the window: keep what is on disk
     }
     savePending(pendingPath(), pending);

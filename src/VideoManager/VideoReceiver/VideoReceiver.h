@@ -52,6 +52,10 @@ public:
     /// G88: every received access unit, before decoding, for recording (G95) and relay (G109).
     /// Null for receivers without one (GStreamer, Qt Multimedia). See VideoPacketTap.h.
     virtual VideoPacketTap *packetTap() { return nullptr; }
+    /// G118: true while the tap publishes the stream of `uri`: the receiver runs
+    /// and was started on it (a change of uri() alone is not enough: the old
+    /// stream goes on until the restart). False without a packet tap.
+    virtual bool publishesFrom(const QString &uri) const { Q_UNUSED(uri); return false; }
 
     virtual void setSink(void *sink) { if (sink != _sink) { _sink = sink; emit sinkChanged(_sink); } }
     virtual void setWidget(QQuickItem *widget) { if (widget != _widget) { _widget = widget; emit widgetChanged(widget); } }

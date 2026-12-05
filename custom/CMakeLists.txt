@@ -198,6 +198,20 @@ set(CUSTOM_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/swarm/SwarmControl.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/swarm/SwarmPolicy.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/src/swarm/SwarmPolicy.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/swarm/SwarmGroupPull.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/swarm/SwarmGroupPull.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/swarm/SwarmPlanPolicy.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/swarm/SwarmPlanPolicy.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/swarm/SwarmPlanning.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/swarm/SwarmPlanning.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/video/swarm/SwarmFeedPolicy.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/video/swarm/SwarmFeedPolicy.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/video/swarm/SwarmVideo.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/video/swarm/SwarmVideo.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/planexport/DjiRouteExport.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/planexport/DjiRouteExport.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/planexport/DjiRouteExportController.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/planexport/DjiRouteExportController.h
     CACHE INTERNAL "" FORCE
 )
 
@@ -282,6 +296,8 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/video/relay/VideoRelay.cc)
         ${CMAKE_CURRENT_SOURCE_DIR}/src/video/relay/RelayPipeline.h
         ${CMAKE_CURRENT_SOURCE_DIR}/src/video/relay/RelayTypes.cc
         ${CMAKE_CURRENT_SOURCE_DIR}/src/video/relay/RelayTypes.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/video/relay/SwarmRelay.cc
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/video/relay/SwarmRelay.h
         ${CMAKE_CURRENT_SOURCE_DIR}/src/video/relay/VideoRelay.cc
         ${CMAKE_CURRENT_SOURCE_DIR}/src/video/relay/VideoRelay.h
         CACHE INTERNAL "" FORCE

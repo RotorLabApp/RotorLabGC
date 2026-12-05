@@ -192,7 +192,8 @@ void VideoManager::startRecording(const QString &videoFile)
         return;
     }
 
-    const QString videoFileUrl = videoFile.isEmpty() ? QDateTime::currentDateTime().toString("yyyy-MM-dd_hh.mm.ss") : videoFile;
+    // G118: with two or more vehicles the default name carries the active aircraft's name
+    const QString videoFileUrl = videoFile.isEmpty() ? recordingFileBase(QDateTime::currentDateTime().toString("yyyy-MM-dd_hh.mm.ss"), _recordingTag) : videoFile;
     const QString ext = kFileExtension[fileFormat];
 
     const QString videoFileNameTemplate = savePath + "/" + videoFileUrl + ".%1" + ext;
@@ -206,6 +207,65 @@ void VideoManager::startRecording(const QString &videoFile)
         const QString videoFileName = videoFileNameTemplate.arg(streamName);
         receiver->startRecording(videoFileName, fileFormat);
     }
+}
+
+QString VideoManager::recordingFileBase(const QString &stamp, const QString &tag)
+{
+    QString safe;
+    for (const QChar c : tag) {
+        const ushort u = c.unicode();
+        const bool ok = (u >= 'a' && u <= 'z') || (u >= 'A' && u <= 'Z') || (u >= '0' && u <= '9') || u == '-' || u == '_';
+        safe += ok ? c : QChar(QLatin1Char('_'));
+        if (safe.size() >= 40) {
+            break;
+        }
+    }
+    return safe.isEmpty() ? stamp : (stamp + QLatin1Char('_') + safe);
+}
+
+bool VideoManager::setFeedOverride(bool on, const QString &uri, const QString &text, bool allowVehicleStream,
+                                   const StreamRefusal &streamRefusal, const QString &refusalKey)
+{
+    FeedOverride next;
+    next.on = on;
+    next.uri = on ? uri : QString();
+    next.allowVehicleStream = on && allowVehicleStream;
+    // Round 2, item 1: kept whenever the override is on, for the thermal
+    // receiver too (the main receiver asks it only for the aircraft's own stream).
+    next.streamRefusal = on ? streamRefusal : StreamRefusal();
+    next.refusalKey = on ? refusalKey : QString();
+    next.text = on ? text : QString();
+    const bool same = (next.on == _feedOverride.on) && (next.uri == _feedOverride.uri)
+                      && (next.allowVehicleStream == _feedOverride.allowVehicleStream)
+                      && (next.refusalKey == _feedOverride.refusalKey);
+    _feedOverride = next;
+    if (same) {
+        // A refusal still in force keeps its text over the plan's
+        _setFeedNote(_mainRefusal.isEmpty() ? next.text : _mainRefusal);
+        return false;
+    }
+    _mainRefusal.clear();
+    _setFeedNote(next.text);
+    qCDebug(VideoManagerLog) << "G118 feed override" << on << VideoReceiver::redactedUri(next.uri) << "vehicle stream" << next.allowVehicleStream;
+    const quint64 before = _restarts;
+    _applyVideoSource(VideoOffTrigger::Vehicle);
+    return _restarts != before;
+}
+
+void VideoManager::_setFeedNote(const QString &note)
+{
+    if (note != _feedNoteText) {
+        _feedNoteText = note;
+        emit feedNoteTextChanged();
+    }
+}
+
+QString VideoManager::_streamRefused(const QString &uri) const
+{
+    if (!_feedOverride.on || !_feedOverride.streamRefusal || uri.isEmpty()) {
+        return QString();
+    }
+    return _feedOverride.streamRefusal(uri);
 }
 
 void VideoManager::stopRecording()
@@ -304,7 +364,9 @@ bool VideoManager::hasVideo() const
 bool VideoManager::_videoWanted() const
 {
     // G84: a stream from the vehicle counts for this instance (the saved settings are not used for it)
-    return (_videoSettings->streamEnabled()->rawValue().toBool() && (autoStreamConfigured() || _videoSettings->streamConfigured()));
+    // G118: the active aircraft's bound feed counts too
+    return (_videoSettings->streamEnabled()->rawValue().toBool() && (autoStreamConfigured() || _videoSettings->streamConfigured()
+                                                                    || (_feedOverride.on && !_feedOverride.uri.isEmpty())));
 }
 
 QString VideoManager::_effectiveVideoSource() const
@@ -445,7 +507,8 @@ bool VideoManager::isStreamSource() const
         VideoSettings::videoSourceHerelinkHotspot,
     };
     const QString videoSource = _videoSettings->videoSource()->rawValue().toString();
-    return (videoSourceList.contains(videoSource) || autoStreamConfigured());
+    // G118: while the override is on the main view is a stream (or nothing), never the local UVC camera
+    return (videoSourceList.contains(videoSource) || autoStreamConfigured() || _feedOverride.on);
 }
 
 void VideoManager::_videoSourceChanged()
@@ -532,47 +595,103 @@ bool VideoManager::autoStreamConfigured() const
     return !_autoStreamSource.isEmpty();
 }
 
+QString VideoManager::streamUri(const QGCVideoStreamInfo *info, QString *source)
+{
+    QString from, url;
+    if (info && !info->uri().isEmpty()) {
+        switch (info->type()) {
+        case VIDEO_STREAM_TYPE_RTSP:
+            from = VideoSettings::videoSourceRTSP;
+            url = info->uri();
+            break;
+        case VIDEO_STREAM_TYPE_TCP_MPEG:
+            from = VideoSettings::videoSourceTCP;
+            url = info->uri();
+            break;
+        case VIDEO_STREAM_TYPE_RTPUDP:
+            if (info->encoding() == VIDEO_STREAM_ENCODING_H265) {
+                from = VideoSettings::videoSourceUDPH265;
+                url = info->uri().contains("udp265://") ? info->uri() : QStringLiteral("udp265://0.0.0.0:%1").arg(info->uri());
+            } else {
+                from = VideoSettings::videoSourceUDPH264;
+                url = info->uri().contains("udp://") ? info->uri() : QStringLiteral("udp://0.0.0.0:%1").arg(info->uri());
+            }
+            break;
+        case VIDEO_STREAM_TYPE_MPEG_TS:
+            from = VideoSettings::videoSourceMPEGTS;
+            url = info->uri().contains("mpegts://") ? info->uri() : QStringLiteral("mpegts://0.0.0.0:%1").arg(info->uri());
+            break;
+        default:
+            break;
+        }
+    }
+    if (source) {
+        *source = from;
+    }
+    return url;
+}
+
+QString VideoManager::ownStreamUri(const Vehicle *vehicle) const
+{
+    // _activeVehicle, not MultiVehicleManager's: the receivers' stream info is
+    // taken from it, and it moves on after others have heard of a new active one.
+    if (!vehicle || (vehicle != _activeVehicle) || _autoStreamSource.isEmpty() || !_mainRefusal.isEmpty()) {
+        return QString();
+    }
+    if (_feedOverride.on && !(_feedOverride.uri.isEmpty() && _feedOverride.allowVehicleStream)) {
+        return QString();
+    }
+    for (VideoReceiver *receiver : _videoReceivers) {
+        if (!receiver->isThermal()) {
+            const QString uri = streamUri(receiver->videoStreamInfo());
+            return (!uri.isEmpty() && (uri == receiver->uri())) ? uri : QString();
+        }
+    }
+    return QString();
+}
+
 bool VideoManager::_updateAutoStream(VideoReceiver *receiver)
 {
     // G84: a vehicle's VIDEO_STREAM_INFORMATION configures the stream for this session only.
     // It never writes the user's saved video source or URLs; those come back when the
     // vehicle's stream goes away.
+    if (!receiver->isThermal() && _feedOverride.on && !(_feedOverride.uri.isEmpty() && _feedOverride.allowVehicleStream)) {
+        // G118: the main view shows the active aircraft's bound feed (or nothing) instead
+        return false;
+    }
     const QGCVideoStreamInfo *pInfo = receiver->videoStreamInfo();
 
     QString source, url;
     if (pInfo && !pInfo->uri().isEmpty()) {
         qCDebug(VideoManagerLog) << QString("Configure stream (%1):").arg(receiver->name()) << VideoReceiver::redactedUri(pInfo->uri());
 
-        switch (pInfo->type()) {
-        case VIDEO_STREAM_TYPE_RTSP:
-            source = VideoSettings::videoSourceRTSP;
-            url = pInfo->uri();
-            break;
-        case VIDEO_STREAM_TYPE_TCP_MPEG:
-            source = VideoSettings::videoSourceTCP;
-            url = pInfo->uri();
-            break;
-        case VIDEO_STREAM_TYPE_RTPUDP:
-            if (pInfo->encoding() == VIDEO_STREAM_ENCODING_H265) {
-                source = VideoSettings::videoSourceUDPH265;
-                url = pInfo->uri().contains("udp265://") ? pInfo->uri() : QStringLiteral("udp265://0.0.0.0:%1").arg(pInfo->uri());
-            } else {
-                source = VideoSettings::videoSourceUDPH264;
-                url = pInfo->uri().contains("udp://") ? pInfo->uri() : QStringLiteral("udp://0.0.0.0:%1").arg(pInfo->uri());
-            }
-            break;
-        case VIDEO_STREAM_TYPE_MPEG_TS:
-            source = VideoSettings::videoSourceMPEGTS;
-            url = pInfo->uri().contains("mpegts://") ? pInfo->uri() : QStringLiteral("mpegts://0.0.0.0:%1").arg(pInfo->uri());
-            break;
-        default:
+        url = streamUri(pInfo, &source);
+        if (source.isEmpty()) {
             // Not used: the saved video settings stay in effect
             qCWarning(VideoManagerLog) << "Unknown VIDEO_STREAM_TYPE" << pInfo->type() << "from vehicle, using the saved video settings";
-            break;
         }
     }
 
+    // G118 (review M2, round 2 item 1): never the vehicle's own stream, main
+    // or thermal, on an address bound to another aircraft
+    const QString refused = _streamRefused(url);
+    if (!refused.isEmpty()) {
+        qCWarning(VideoManagerLog) << "Vehicle stream not used:" << (receiver->isThermal() ? "thermal" : "main") << refused;
+        source.clear();
+        url.clear();
+        if (receiver->isThermal()) {
+            _thermalRefused = true;
+            return receiver->uri().isEmpty() ? false : _updateVideoUri(receiver, QString());
+        }
+        _mainRefusal = refused;
+        _setFeedNote(refused);
+    } else if (!receiver->isThermal() && _feedOverride.on && _feedOverride.allowVehicleStream) {
+        _mainRefusal.clear();
+        _setFeedNote(_feedOverride.text);
+    }
+
     if (receiver->isThermal()) {
+        _thermalRefused = false;
         return source.isEmpty() ? false : _updateVideoUri(receiver, url);
     }
 
@@ -632,14 +751,43 @@ bool VideoManager::_updateSettings(VideoReceiver *receiver)
     }
 
     if (receiver->isThermal()) {
+        // G118 (round 2, item 1): every source check (a new binding included)
+        // checks the thermal stream again, and puts it back once allowed.
+        const QString refused = _streamRefused(receiver->uri());
+        if (!refused.isEmpty()) {
+            qCWarning(VideoManagerLog) << "Thermal stream not used:" << refused;
+            _thermalRefused = true;
+            settingsChanged |= _updateVideoUri(receiver, QString());
+        } else if (_feedOverride.on || _thermalRefused) {
+            settingsChanged |= _updateAutoStream(receiver);
+        }
         return settingsChanged;
     }
 
     settingsChanged |= _updateUVC(receiver);
+    if (_feedOverride.on && !(_feedOverride.uri.isEmpty() && _feedOverride.allowVehicleStream)) {
+        // G118: the active aircraft's bound feed, or nothing; never the saved source
+        if (!_autoStreamSource.isEmpty()) {
+            _autoStreamSource.clear();
+            emit autoStreamConfiguredChanged();
+            settingsChanged = true;
+        }
+        if (_feedOverride.uri.isEmpty() && receiver->uri().isEmpty()) {
+            return settingsChanged;
+        }
+        return _updateVideoUri(receiver, _feedOverride.uri) || settingsChanged;
+    }
     settingsChanged |= _updateAutoStream(receiver);
     if (!_autoStreamSource.isEmpty()) {
         // G84: the vehicle's stream is in use for this session, the saved source does not apply
         return settingsChanged;
+    }
+    if (_feedOverride.on) {
+        // G118: no feed bound to the active aircraft and it offers no stream of its own
+        if (receiver->uri().isEmpty()) {
+            return settingsChanged;
+        }
+        return _updateVideoUri(receiver, QString()) || settingsChanged;
     }
 
     const QString source = _videoSettings->videoSource()->rawValue().toString();
@@ -741,6 +889,7 @@ void VideoManager::_communicationLostChanged(bool connectionLost)
 
 void VideoManager::_restartAllVideos()
 {
+    ++_restarts;
     for (VideoReceiver *videoReceiver : std::as_const(_videoReceivers)) {
         _restartVideo(videoReceiver);
     }
@@ -777,6 +926,7 @@ void VideoManager::_stopReceiver(VideoReceiver *receiver)
 
 void VideoManager::stopVideo()
 {
+    ++_restarts;
     for (VideoReceiver *receiver : std::as_const(_videoReceivers)) {
         _stopReceiver(receiver);
     }
@@ -809,7 +959,9 @@ void VideoManager::_startReceiver(VideoReceiver *receiver)
     /* The gstreamer rtsp source will switch to tcp if udp is not available after 5 seconds.
        So we should allow for some negotiation time for rtsp */
 
-    const uint32_t timeout = ((source == VideoSettings::videoSourceRTSP) ? _videoSettings->rtspTimeout()->rawValue().toUInt() : 3);
+    const bool rtsp = (source == VideoSettings::videoSourceRTSP)
+                      || (_feedOverride.on && receiver->uri().startsWith(QStringLiteral("rtsp"), Qt::CaseInsensitive));   // G118
+    const uint32_t timeout = (rtsp ? _videoSettings->rtspTimeout()->rawValue().toUInt() : 3);
 
     receiver->start(timeout);
 }

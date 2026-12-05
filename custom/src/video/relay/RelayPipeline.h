@@ -46,8 +46,13 @@ public:
 
     // Called on the worker thread (VideoRelay posts them with invokeMethod).
     void probe();
-    /// Attach to `tap` and start producing fragments at `quality`.
-    void start(VideoPacketTap *tap, int quality, const EncoderChoice &encoder);
+    /// Attach to `tap` and start producing fragments at `quality`. G118: with
+    /// `pinnedSource` (a video URI without credentials) only that source is
+    /// taken: after an event naming another one, nothing more is read until an
+    /// event names the pinned source again, so a stream of one aircraft never
+    /// carries what the receiver shows next.
+    void start(VideoPacketTap *tap, int quality, const EncoderChoice &encoder,
+               const QString &pinnedSource = QString());
     /// Keep the tap, change the quality (Medium to Low after the CPU cap, or
     /// the operator's choice).
     void setQuality(int quality, const EncoderChoice &encoder);
@@ -68,6 +73,8 @@ signals:
     /// The first unit of a codec was seen.
     void codecSeen(int codec);
     void streamStopped();
+    /// G118: the tap now publishes another source than the pinned one.
+    void sourceLeft();
     void encoderOverloaded();
     void encoderFailed(const QString &detail);
     /// The encoder's whole output over about half a second of media: every
@@ -105,6 +112,8 @@ private:
     bool _overloadSent = false;
     bool _encoderFailSent = false;
     int _lastCodec = -1;
+    QString _pinned;                ///< G118
+    bool _foreign = false;          ///< the tap shows another source
 };
 
 Q_DECLARE_METATYPE(EncoderChoice)

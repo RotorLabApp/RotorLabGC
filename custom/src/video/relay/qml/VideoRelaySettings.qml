@@ -40,6 +40,20 @@ ColumnLayout {
         return 0
     }
 
+    function _swarmQualityIndex() {
+        var opts = VideoRelay.swarmQualityOptions
+        for (var i = 0; i < opts.length; i++) {
+            if (opts[i].key === VideoRelay.swarmQuality) {
+                return i
+            }
+        }
+        return 0
+    }
+
+    function _budgetTexts() {
+        return VideoRelay.budgetOptions.map(function(n) { return qsTr("%1 Mb/s").arg(n) })
+    }
+
     function _qualityIndex() {
         var opts = VideoRelay.qualityOptions
         for (var i = 0; i < opts.length; i++) {
@@ -105,6 +119,49 @@ ColumnLayout {
             textRole:               "text"
             currentIndex:           root._qualityIndex()
             onActivated: (index) => { VideoRelay.quality = VideoRelay.qualityOptions[index].key }
+        }
+    }
+
+    // G118: one stream per aircraft
+    QGCLabel {
+        Layout.fillWidth:   true
+        visible:            VideoRelay.available && VideoRelay.fleetReady && VideoRelay.perAircraftShown
+        wrapMode:           Text.WordWrap
+        text:               qsTr("With two or more aircraft, each aircraft feed is forwarded as its own stream (and the active aircraft's own camera stream when no feed is bound to it), within the bandwidth budget of this station (default 4 Mb/s, room for five streams at Low). The status below names every aircraft that is not forwarded.")
+    }
+
+    RowLayout {
+        Layout.fillWidth:   true
+        visible:            VideoRelay.available && VideoRelay.fleetReady && VideoRelay.perAircraftShown
+
+        QGCLabel {
+            Layout.preferredWidth:  root.keyWidth
+            text:                   qsTr("Quality for several")
+        }
+        QGCComboBox {
+            Layout.fillWidth:       true
+            Accessible.name:        qsTr("Forward quality with several aircraft")
+            model:                  VideoRelay.swarmQualityOptions
+            textRole:               "text"
+            currentIndex:           root._swarmQualityIndex()
+            onActivated: (index) => { VideoRelay.swarmQuality = VideoRelay.swarmQualityOptions[index].key }
+        }
+    }
+
+    RowLayout {
+        Layout.fillWidth:   true
+        visible:            VideoRelay.available && VideoRelay.fleetReady && VideoRelay.perAircraftShown
+
+        QGCLabel {
+            Layout.preferredWidth:  root.keyWidth
+            text:                   qsTr("Bandwidth budget")
+        }
+        QGCComboBox {
+            Layout.fillWidth:       true
+            Accessible.name:        qsTr("Bandwidth budget for all live streams")
+            model:                  root._budgetTexts()
+            currentIndex:           VideoRelay.budgetOptions.indexOf(VideoRelay.budgetMbps)
+            onActivated: (index) => { VideoRelay.budgetMbps = VideoRelay.budgetOptions[index] }
         }
     }
 

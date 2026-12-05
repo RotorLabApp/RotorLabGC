@@ -162,8 +162,10 @@ void VehicleLinkManagerTest::_multiLinkSingleVehicleTest()
     const QStringList rgNames = vehicleLinkManager->linkNames();
     QStringList rgStatus = vehicleLinkManager->linkStatuses();
     QCOMPARE(rgNames.count(), 2);
-    QCOMPARE(rgNames[0], mockConfig1->name());
-    QCOMPARE(rgNames[1], mockConfig2->name());
+    // RotorLab GC: the names are listed in the order the links were heard from,
+    // primary first, and either mock can be first (see above).
+    QCOMPARE(rgNames[0], pMockLink1->linkConfiguration()->name());
+    QCOMPARE(rgNames[1], pMockLink2->linkConfiguration()->name());
     QCOMPARE(rgStatus.count(), 2);
     QVERIFY(rgStatus[0].isEmpty());
     QVERIFY(rgStatus[1].isEmpty());
@@ -251,6 +253,35 @@ void VehicleLinkManagerTest::_connectionRemovedTest()
     QCOMPARE(spyCommLostChanged[0][0].toBool(), true);
 }
 
+// RotorLab GC: once a mock link is disconnected its MAVLink channels are free,
+// so nothing of it may pack or parse on them: not the worker thread's tasks, not
+// a status text still due, not bytes queued before the disconnect.
+void VehicleLinkManagerTest::_mockQuietAfterDisconnectTest()
+{
+    SharedLinkConfigurationPtr mockConfig;
+    SharedLinkInterfacePtr mockLink;
+
+    QSignalSpy spyVehicleCreate(MultiVehicleManager::instance(), &MultiVehicleManager::activeVehicleChanged);
+    _startMockLink(1, false /*highLatency*/, true /*incrementVehicleId*/, mockConfig, mockLink);
+    MockLink *const pMockLink = qobject_cast<MockLink*>(mockLink.get());
+    QCOMPARE(spyVehicleCreate.wait(1000), true);
+
+    pMockLink->writeBytesThreadSafe("x", 1);    // delivered only after the disconnect
+    QSignalSpy spyActiveVehicleChanged(MultiVehicleManager::instance(), &MultiVehicleManager::activeVehicleChanged);
+    LinkManager::instance()->disconnectAll();
+    QVERIFY(!pMockLink->mavlinkChannelIsSet());
+
+    QSignalSpy spyBytes(pMockLink, &LinkInterface::bytesReceived);
+    pMockLink->run1HzTasks();
+    pMockLink->run10HzTasks();
+    pMockLink->run500HzTasks();
+    pMockLink->sendStatusTextMessages();
+    QCOMPARE(spyActiveVehicleChanged.wait(1000), true);
+    QTest::qWait(100);
+    QCOMPARE(spyBytes.count(), 0);
+    QCOMPARE(MultiVehicleManager::instance()->vehicles()->count(), 0);
+}
+
 void VehicleLinkManagerTest::_highLatencyLinkTest()
 {
     SharedLinkConfigurationPtr mockConfig1;
@@ -263,7 +294,10 @@ void VehicleLinkManagerTest::_highLatencyLinkTest()
     _startMockLink(1, true /*highLatency*/, false /*incrementVehicleId*/, mockConfig1, mockLink1);
     MockLink *const pMockLink1 = qobject_cast<MockLink*>(mockLink1.get());
 
-    QCOMPARE(spyVehicleCreate.wait(1000), true);
+    // RotorLab GC: a high latency mock only sends HIGH_LATENCY2, once a second.
+    // The one at its thread's start is lost when that runs before the link is
+    // connected, and the next is a whole second later.
+    QCOMPARE(spyVehicleCreate.wait(3000), true);
     QCOMPARE(MultiVehicleManager::instance()->vehicles()->count(), 1);
     Vehicle *const vehicle = MultiVehicleManager::instance()->activeVehicle();
     VehicleLinkManager *const vehicleLinkManager = vehicle->vehicleLinkManager();

@@ -79,6 +79,8 @@ Item {
                 property string _receiveStatus: QGroundControl.videoManager.receiveStatusText
                 text:               _relayHidesVideo ? qsTr("Video is sent to the Fleet Server and not shown here. Change this in Video recording and relay settings.")
                                         : !QGroundControl.settingsManager.videoSettings.streamEnabled.rawValue ? qsTr("VIDEO DISABLED")
+                                        // G118: why the active aircraft's own feed is not shown (held, waiting, none bound)
+                                        : QGroundControl.videoManager.feedNoteText !== "" ? QGroundControl.videoManager.feedNoteText
                                         : (_receiveStatus !== "" ? _receiveStatus : qsTr("WAITING FOR VIDEO"))
                 width:              Math.min(implicitWidth, parent.width * 0.8)
                 wrapMode:           Text.WordWrap

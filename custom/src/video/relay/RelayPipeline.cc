@@ -44,9 +44,13 @@ void RelayPipeline::_detach()
     _tap = nullptr;
 }
 
-void RelayPipeline::start(VideoPacketTap *tap, int quality, const EncoderChoice &encoder)
+void RelayPipeline::start(VideoPacketTap *tap, int quality, const EncoderChoice &encoder,
+                          const QString &pinnedSource)
 {
     _detach();
+    _pinned = pinnedSource;
+    _foreign = false;
+    _lastCodec = -1;        // G118: the new listener learns the codec from the first unit
     _fragmenter.reset();
     setQuality(quality, encoder);
     if (!tap) {
@@ -205,6 +209,9 @@ void RelayPipeline::_drain()
 
 void RelayPipeline::_handle(const VideoTapPacket &p)
 {
+    if (_foreign) {
+        return;     // G118: another source's unit
+    }
     if (int(p.codec) != _lastCodec) {
         _lastCodec = int(p.codec);
         emit codecSeen(_lastCodec);
@@ -231,6 +238,22 @@ void RelayPipeline::_handle(const VideoTapPacket &p)
 
 void RelayPipeline::_handle(const VideoTapEvent &e)
 {
+    if (!_pinned.isEmpty()) {
+        // G118: events and units share one queue in publish order, and a new
+        // source is announced before its first unit.
+        if (e.source != _pinned) {
+            if (!_foreign) {
+                _foreign = true;
+                if (_encoder) {
+                    _encoder->flush();
+                }
+                _fragmenter.flush();
+                emit sourceLeft();
+            }
+            return;
+        }
+        _foreign = false;
+    }
     switch (e.type) {
     case VideoTapEvent::Type::StreamStarted:
     case VideoTapEvent::Type::SourceChanged:

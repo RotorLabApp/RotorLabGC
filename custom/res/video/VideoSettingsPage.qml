@@ -40,6 +40,16 @@ Rectangle {
                 }
             }
 
+            // G118: per-aircraft feeds, off by default.
+            Loader {
+                Layout.fillWidth:   true
+                source:             "qrc:/custom/video/SwarmVideoSettings.qml"
+                onLoaded: {
+                    item.noteColor = page.noteColor
+                    item.warnColor = page.warnColor
+                }
+            }
+
             // G109: present once the relay module registers `VideoRelay`.
             Loader {
                 Layout.fillWidth:   true

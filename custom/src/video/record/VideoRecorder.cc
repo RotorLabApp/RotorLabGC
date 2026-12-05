@@ -33,6 +33,9 @@
 #include "fleet/FleetClient.h"
 #include "fleet/FleetConnector.h"
 #include "fleet/FleetStore.h"
+#include "fleet/FleetTelemetry.h"
+#include "swarm/SwarmControl.h"
+#include "video/swarm/SwarmVideo.h"
 
 #ifdef QGC_FFMPEG_STREAMING
 #include "Fmp4Muxer.h"
@@ -99,9 +102,27 @@ VideoRecorder::VideoRecorder(QObject *parent)
         connect(mvm, &MultiVehicleManager::vehicleAdded, this, &VideoRecorder::_watchVehicle);
         connect(mvm, &MultiVehicleManager::vehicleRemoved, this, [this](Vehicle *v) {
             if (v) {
-                _onArmed(v->id(), false);
+                const int removed = v->id();
+                _onArmed(removed, false);
+                // Round 2, item 3: never a departed aircraft's sysid or ref on a new part
+                Vehicle *const active = MultiVehicleManager::instance()->activeVehicle();
+                _sysid = sysidAfterRemoval(_sysid, removed, _armed.values(), (active && active != v) ? active->id() : 0);
+                _refs.remove(removed);
+#ifdef QGC_FFMPEG_STREAMING
+                // Not following, the writer takes the new aircraft (or none) now
+                const Target t = _target();
+                // Never clear the sysid of an open part with the feature off or one aircraft
+                if (_writer && !t.following && t.sysid > 0) {
+                    RecordingWriter *w = _writer;
+                    QMetaObject::invokeMethod(w, [w, t]() { w->setVehicle(t.sysid, t.name, t.ref); }, Qt::QueuedConnection);
+                }
+#endif
             }
         });
+        // G118: part names carry the active aircraft's name, and parts follow
+        // the aircraft the main view shows, while SwarmVideo's override is on (M3, M4)
+        connect(SwarmVideo::instance(), &SwarmVideo::recordingTargetChanged, this, &VideoRecorder::_onRecordingTarget);
+        connect(SwarmVideo::instance(), &SwarmVideo::recordingGateDecided, this, &VideoRecorder::_onGateDecided);
         if (QmlObjectListModel *vehicles = mvm->vehicles()) {
             for (int i = 0; i < vehicles->count(); ++i) {
                 _watchVehicle(qobject_cast<Vehicle *>((*vehicles)[i]));
@@ -305,10 +326,17 @@ void VideoRecorder::_onArmed(int sysid, bool armed)
         }
         if (_writer) {
             RecordingWriter *w = _writer;
-            const int vehicleSysid = _sysid;
-            const QString vehicleRef = _refs.value(_sysid);
-            QMetaObject::invokeMethod(w, [w, sysid, ref, vehicleSysid, vehicleRef]() {
-                w->setVehicle(vehicleSysid, QStringLiteral("Vehicle %1").arg(vehicleSysid), vehicleRef);
+            // G118 M4: while following the active aircraft, an arm elsewhere
+            // only marks; the parts keep the followed aircraft and its ref.
+            // The followed aircraft arming sets its new ref.
+            const Target t = _target();
+            QMetaObject::invokeMethod(w, [w, sysid, ref, t]() {
+                if (!t.following || sysid == t.sysid) {
+                    w->setVehicle(t.sysid, t.name, t.ref);
+                }
+                if (t.following && sysid == t.sysid) {
+                    w->setAttach(t.vehicleKey, t.keepWithoutRef);      // the name it armed under
+                }
                 w->mark(QStringLiteral("arm"), sysid, ref);
             }, Qt::QueuedConnection);
         }
@@ -349,10 +377,18 @@ void VideoRecorder::_refreshRefs()
         const QString ref = _flightRef(sysid);
         if (!ref.isEmpty() && ref != _refs.value(sysid)) {
             _refs.insert(sysid, ref);
-            if (_writer && sysid == _sysid) {
+            const Target t = _target();
+            if (_writer && sysid == t.sysid) {
                 RecordingWriter *w = _writer;
-                QMetaObject::invokeMethod(w, [w, sysid, ref]() {
-                    w->setVehicle(sysid, QStringLiteral("Vehicle %1").arg(sysid), ref);
+                const QString name = t.name;
+                const bool attach = t.following;
+                const QString key = t.vehicleKey;
+                const bool keep = t.keepWithoutRef;
+                QMetaObject::invokeMethod(w, [w, sysid, ref, name, attach, key, keep]() {
+                    w->setVehicle(sysid, name, ref);
+                    if (attach) {
+                        w->setAttach(key, keep);
+                    }
                     w->mark(QStringLiteral("flight_ref"), sysid, ref);
                 }, Qt::QueuedConnection);
             }
@@ -416,6 +452,125 @@ void VideoRecorder::_ensureWriter()
     connect(_writer, &RecordingWriter::stopped, this, &VideoRecorder::_onStopped, Qt::QueuedConnection);
     _thread.setObjectName(QStringLiteral("VideoRecord"));
     _thread.start(QThread::LowPriority);
+    _onRecordingTarget();
+#endif
+}
+
+VideoRecorder::Target VideoRecorder::_target() const
+{
+    Target t;
+    SwarmVideo *const sv = SwarmVideo::instance();
+    if (sv->recordingFollow()) {
+        // G118 M4: the aircraft whose video the main view shows, with its own
+        // ref; none at all while no aircraft is active (round 2, item 3).
+        t.following = true;
+        t.sysid = sv->recordingSysid();
+        t.keepWithoutRef = sv->recordingSwarm();
+        if (t.sysid > 0) {
+            t.name = SwarmControl::nameFor(t.sysid);
+            t.ref = _flightRef(t.sysid);
+            t.vehicleKey = FleetTelemetry::reportedVehicle(t.sysid);
+        }
+        return t;
+    }
+    // Round 2, item 3: only an aircraft still connected
+    MultiVehicleManager *const mvm = MultiVehicleManager::instance();
+    if (_sysid > 0 && mvm && mvm->getVehicleById(_sysid)) {
+        t.sysid = _sysid;
+        t.name = QStringLiteral("Vehicle %1").arg(_sysid);
+        t.ref = _refs.value(_sysid);
+    }
+    return t;
+}
+
+int VideoRecorder::sysidAfterRemoval(int current, int removed, const QList<int> &armed, int active)
+{
+    if (current != removed) {
+        return current;
+    }
+    for (const int s : armed) {
+        if (s != removed) {
+            return s;
+        }
+    }
+    return (active != removed) ? active : 0;
+}
+
+VideoRecorder::FollowStep VideoRecorder::nextStep(const Target &target, const QString &tag, bool gate,
+                                                  int &followedSysid, bool &wasFollowing, quint64 generation)
+{
+    FollowStep step;
+    step.target = target;
+    step.tag = tag;
+    const int followedNow = target.following ? target.sysid : 0;
+    step.cut = (followedNow != followedSysid) || (target.following != wasFollowing);
+    step.gate = step.cut && gate && generation > 0;
+    step.generation = step.gate ? generation : 0;
+    followedSysid = followedNow;
+    wasFollowing = target.following;
+    return step;
+}
+
+void VideoRecorder::followAircraft(RecordingWriter *w, const FollowStep &step)
+{
+#ifdef QGC_FFMPEG_STREAMING
+    // Order matters: the part closes before the new vehicle's ref is set, so
+    // that ref is never counted for the part that held the other aircraft.
+    if (step.cut) {
+        w->cutPart(step.gate, step.generation);
+    }
+    w->setOnlyVehicleRefs(step.target.following);
+    w->setFileTag(step.tag);
+    w->setAttach(step.target.vehicleKey, step.target.keepWithoutRef);
+    if (step.target.following || step.cut) {
+        // Following with no aircraft is sysid 0 and no ref (item 3)
+        w->setVehicle(step.target.sysid, step.target.name, step.target.ref);
+    }
+#else
+    Q_UNUSED(w); Q_UNUSED(step);
+#endif
+}
+
+bool VideoRecorder::releaseDecision(bool release, quint64 tapGen, quint64 gateGen, quint64 &pendingGen)
+{
+    if (pendingGen > 0 && tapGen > pendingGen) {
+        pendingGen = 0;                 // the new stream is through
+    }
+    if (!release) {
+        pendingGen = qMax(pendingGen, gateGen);
+        return false;
+    }
+    return pendingGen == 0;
+}
+
+void VideoRecorder::_onGateDecided(bool release)
+{
+#ifdef QGC_FFMPEG_STREAMING
+    const quint64 tapGen = (_tap && _consumer && _consumer->attached()) ? _tap->lastGeneration() : 0;
+    if (_writer && releaseDecision(release, tapGen, _gateGen, _pendingGateGen)) {
+        RecordingWriter *w = _writer;
+        QMetaObject::invokeMethod(w, [w]() { w->releaseGate(); }, Qt::QueuedConnection);
+    }
+#else
+    Q_UNUSED(release);
+#endif
+}
+
+void VideoRecorder::_onRecordingTarget()
+{
+#ifdef QGC_FFMPEG_STREAMING
+    if (!_writer) {
+        return;
+    }
+    // Round 3: the generation running now, read before the main video changes
+    const quint64 generation = (_tap && _consumer && _consumer->attached()) ? _tap->lastGeneration() : 0;
+    const FollowStep step = nextStep(_target(), SwarmVideo::instance()->recordingTag(),
+                                     SwarmVideo::instance()->recordingGate(), _followedSysid, _wasFollowing, generation);
+    if (step.gate) {
+        _gateGen = step.generation;
+    }
+    RecordingWriter *w = _writer;
+    QMetaObject::invokeMethod(w, [w, step]() { VideoRecorder::followAircraft(w, step); }, Qt::QueuedConnection);
 #endif
 }
 
@@ -470,13 +625,12 @@ void VideoRecorder::_setWanted(bool wanted)
         const QString base = enrolled ? FleetStore::baseUrl() : QString();
         const int station = enrolled ? FleetStore::stationId() : 0;
         const QString name = _stationName();
-        const int sysid = _sysid;
-        const QString ref = _refs.value(_sysid);
+        const Target t = _target();
         RecordingWriter *w = _writer;
-        QMetaObject::invokeMethod(w, [w, base, station, name, sysid, ref]() {
+        QMetaObject::invokeMethod(w, [w, base, station, name, t]() {
             w->setBinding(base, station, name);
-            if (sysid > 0) {
-                w->setVehicle(sysid, QStringLiteral("Vehicle %1").arg(sysid), ref);
+            if (t.sysid > 0) {
+                w->setVehicle(t.sysid, t.name, t.ref);
             }
             w->setWanted(true);
         }, Qt::QueuedConnection);
@@ -653,6 +807,8 @@ QVariantList VideoRecorder::queue() const
             text = tr("Parked");
         } else if (state == QLatin1String("wrong_server") || state == QLatin1String("unbound")) {
             text = tr("Kept on this computer");
+        } else if (state == QLatin1String("kept")) {
+            text = VideoUploader::keptNoFlightText();      // G118 round 2, item 5
         } else {
             text = tr("Waiting");
         }
@@ -661,7 +817,9 @@ QVariantList VideoRecorder::queue() const
         }
         row[QStringLiteral("stateText")] = text;
         row[QStringLiteral("detail")] = e.value(QStringLiteral("detail")).toString();
-        row[QStringLiteral("canRetry")] = (state == QLatin1String("parked") && e.value(QStringLiteral("retryable")).toBool());
+        row[QStringLiteral("canRetry")] = (state == QLatin1String("parked") && e.value(QStringLiteral("retryable")).toBool())
+                                          || (state == QLatin1String("kept")
+                                              && e.value(QStringLiteral("flight_unknown")).toBool());   // it has a flight to ask for
         row[QStringLiteral("canCheck")] = (state == QLatin1String("done")
                                            && e.value(QStringLiteral("records_poll_stopped")).toBool());
         row[QStringLiteral("canSend")] = (state == QLatin1String("wrong_server") || state == QLatin1String("unbound"))

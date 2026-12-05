@@ -30,4 +30,11 @@ private slots:
     void _httpPatchJson();
     void _earlyCloseOnLargeChunkParks();
     void _chunk413Parks();
+    void _swarmPartKeptOnOlderServer();
+    void _swarmPartSendsVehicle();
+    void _unknownFlightWaitsForReport();
+    void _unconfirmedFlightKeptAtLastTry();
+    void _keptThenWaitingStartsFresh();
+    void _otherVehiclesFlightGoesByStation();
+    void _vehicleStringStripped();
 };

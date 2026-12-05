@@ -111,6 +111,7 @@ public:
 
     /// G88 packet tap: every access unit as received, before decoding (VideoPacketTap.h)
     VideoPacketTap *packetTap() override { return &_tap; }
+    bool publishesFrom(const QString &uri) const override { return _thread && (_tapSource == FFmpegSource::logText(uri)); }
 
 public slots:
     void start(uint32_t timeout) override;

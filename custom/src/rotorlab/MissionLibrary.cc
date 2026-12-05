@@ -142,6 +142,8 @@ QString MissionLibrary::_nameFor(int missionId) const
 void MissionLibrary::download(int missionId)
 {
     if (!_client || _busy) {
+        // G117: whoever waits for this mission is told it is not coming.
+        emit downloadFailed(missionId, _busy ? tr("library busy") : tr("not connected to RotorLab"));
         return;
     }
     _busy = true;
@@ -158,6 +160,7 @@ void MissionLibrary::download(int missionId)
                              : r.error;
             emit changed();
             emit failed(_lastError);
+            emit downloadFailed(missionId, _lastError);
             return;
         }
         // The endpoint answers with an ENVELOPE, not a bare file:
@@ -174,6 +177,7 @@ void MissionLibrary::download(int missionId)
             _lastError = tr("That mission came back without a plan in it.");
             emit changed();
             emit failed(_lastError);
+            emit downloadFailed(missionId, _lastError);
             return;
         }
 
@@ -194,6 +198,7 @@ void MissionLibrary::download(int missionId)
             qCWarning(MissionLibraryLog) << "cannot write" << path << f.errorString();
             emit changed();
             emit failed(_lastError);
+            emit downloadFailed(missionId, _lastError);
             return;
         }
         f.close();

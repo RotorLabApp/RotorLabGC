@@ -248,6 +248,8 @@ public:
     // Publisher side (the video receiver) ------------------------------------------------
     void publishPacket(VideoTapPacket packet);
     void publishEvent(const VideoTapEvent &event);
+    /// G118: the generation of the last packet or event published (0 before any)
+    quint64 lastGeneration() const { return _lastGeneration.load(std::memory_order_relaxed); }
 
 private:
     QList<std::shared_ptr<VideoPacketConsumer>> _snapshot();
@@ -257,4 +259,5 @@ private:
     QList<std::shared_ptr<VideoPacketConsumer>> _consumers;
     std::atomic<int> _count{0};
     quint64 _index = 0;
+    std::atomic<quint64> _lastGeneration{0};
 };

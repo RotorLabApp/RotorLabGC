@@ -44,6 +44,10 @@ Item {
     property var    _planMasterController:              planMasterController
     // G64: Plan view 3D (Windows and Linux builds only; RLPlan3DAvailable is false on Android)
     property bool   _plan3DOpen:                        false
+    // G117: plans for each aircraft, shown only with two or more aircraft connected
+    property bool   _swarmPanelOpen:                    false
+    readonly property bool _swarmAvailable:             SwarmControl.stripVisible
+    on_SwarmAvailableChanged: if (!_swarmAvailable) _swarmPanelOpen = false
 
     function setPlan3DOpen(open) {
         _plan3DOpen = open && RLPlan3DAvailable
@@ -583,6 +587,26 @@ Item {
         }
 
         //-----------------------------------------------------------
+        // G117: plans for each aircraft (two or more aircraft connected only)
+        Loader {
+            id:                 swarmPanelLoader
+            anchors.top:        parent.top
+            anchors.bottom:     parent.bottom
+            anchors.left:       toolStrip.right
+            anchors.margins:    _toolsMargin
+            width:              Math.min(ScreenTools.defaultFontPixelWidth * 90,
+                                         parent.width - toolStrip.x - toolStrip.width - rightPanel.width - _toolsMargin * 3)
+            z:                  QGroundControl.zOrderWidgets
+            active:             _swarmAvailable && _swarmPanelOpen
+            visible:            active
+            source:             "qrc:/custom/swarm/SwarmPlanPanel.qml"
+            onLoaded: {
+                item.planMasterController = _planMasterController
+                item.closeRequested.connect(function() { _swarmPanelOpen = false })
+            }
+        }
+
+        //-----------------------------------------------------------
         // Left tool strip
         ToolStrip {
             id:                 toolStrip
@@ -684,6 +708,14 @@ Item {
                         enabled:            !_plan3DOpen    // G67: centers the hidden 2D map only
                         visible:            true
                         dropPanelComponent: centerMapDropPanel
+                    },
+                    ToolStripAction {
+                        // G117: plans for each aircraft, only with two or more aircraft connected
+                        text:               qsTr("Swarm")
+                        iconSource:         "/qmlimages/MapSync.svg"
+                        enabled:            true
+                        visible:            _swarmAvailable
+                        onTriggered:        _swarmPanelOpen = !_swarmPanelOpen
                     },
                     ToolStripAction {
                         // G64: 3D toggle, Windows and Linux builds only
@@ -1155,6 +1187,24 @@ Item {
                         }
                         dropPanel.hide()
                         _planMasterController.saveKmlToSelectedFile()
+                    }
+                }
+
+                QGCButton {
+                    // G119: DJI WPML, KML route or Litchi CSV, a preview untested with a DJI controller
+                    Layout.columnSpan:  3
+                    Layout.fillWidth:   true
+                    text:               qsTr("Export for DJI or Litchi (preview)...")
+                    enabled:            !_planMasterController.syncInProgress && _visualItems.count > 1
+                    visible:            typeof DjiRouteExport !== "undefined"
+                    onClicked: {
+                        dropPanel.hide()
+                        var component = Qt.createComponent("qrc:/custom/planexport/DjiExportDialog.qml")
+                        if (component.status === Component.Ready) {
+                            component.createObject(mainWindow, { planMasterController: _planMasterController }).open()
+                        } else {
+                            console.warn("DjiExportDialog:", component.errorString())
+                        }
                     }
                 }
             }

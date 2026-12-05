@@ -25,6 +25,7 @@
 
 #include "fleet/FleetConnector.h"
 #include "fleet/FleetStore.h"
+#include "fleet/FleetTelemetry.h"
 
 #include "QGCLoggingCategory.h"
 
@@ -116,7 +117,28 @@ VideoUploader::Environment VideoUploader::fleetEnvironment(const std::function<b
     env.stationId = []() { return FleetStore::stationId(); };
     env.token = []() { return FleetStore::token(); };
     env.pin = []() { return FleetStore::serverPin(); };
+    // G118: on only while the enrolled server's latest answer lists
+    // "video_vehicle" (Server 2.2.0); otherwise an older server.
+    env.attachesByVehicle = []() {
+        return FleetStore::serverHasCapability(QString::fromLatin1(FleetStore::kCapabilityVideoVehicle));
+    };
+    env.flightReported = [](const QString &ref) { return FleetStore::flightRefReported(ref); };
     return env;
+}
+
+QString VideoUploader::keptNoFlightText()
+{
+    return tr("Kept on this computer: no flight to attach it to. It stays here until the Fleet Server attaches recordings by aircraft (Server 2.2.0).");
+}
+
+bool VideoUploader::keepHere(const QJsonObject &e, bool serverAttachesByVehicle)
+{
+    // Without a flight ref an older server attaches a part to whichever flight
+    // of this station it overlaps, which with several aircraft may be another
+    // aircraft's. With one aircraft, or following off, nothing changes.
+    return e.value(QStringLiteral("keep_without_ref")).toBool()
+           && (e.value(QStringLiteral("flight_ref")).toString().isEmpty() || e.value(QStringLiteral("flight_unknown")).toBool())
+           && !serverAttachesByVehicle;
 }
 
 QString VideoUploader::registerPath(const QString &flightRef)
@@ -254,6 +276,7 @@ void VideoUploader::retry(const QString &id)
     e.remove(QStringLiteral("changed"));
     e.remove(QStringLiteral("early_close_at"));
     e.remove(QStringLiteral("early_closes"));
+    e.remove(QStringLiteral("flight_unknown"));     // G118 round 3: ask the flight route again
     _store->upsert(e);
     emit changed();
     kick();
@@ -314,8 +337,21 @@ bool VideoUploader::_eligible(QJsonObject &e, bool *bindingChanged)
     } else if (base != _env.baseUrl() || station != _env.stationId()) {
         newState = QStringLiteral("wrong_server");
         detail = tr("Enrolled to a different server; this recording stays on this computer.");
-    } else if (state == QLatin1String("unbound") || state == QLatin1String("wrong_server") || state.isEmpty()) {
+    } else if (keepHere(e, _env.attachesByVehicle && _env.attachesByVehicle())) {
+        // G118 round 2, item 5: kept until a server that attaches by vehicle
+        if (state != QLatin1String("kept")) {
+            newState = QStringLiteral("kept");
+            detail = keptNoFlightText();
+        }
+    } else if (state == QLatin1String("unbound") || state == QLatin1String("wrong_server") || state == QLatin1String("kept")
+               || state.isEmpty()) {
         newState = QStringLiteral("waiting");
+        if (state == QLatin1String("kept")) {
+            // G118 round 6: what it tried while it had to be kept does not count.
+            e[QStringLiteral("attempts")] = 0;
+            e[QStringLiteral("backoff_index")] = 0;
+            e[QStringLiteral("next_try_ms")] = 0;
+        }
     }
     if (!newState.isEmpty() && newState != state) {
         e[QStringLiteral("state")] = newState;
@@ -542,6 +578,12 @@ void VideoUploader::_register(Kind kind)
         body[QStringLiteral("kind")] = QStringLiteral("video-timemap");
         body[QStringLiteral("part_of")] = _entry.value(QStringLiteral("name"));
     }
+    // G118: the aircraft, as this station names it in /report, for a server
+    // that attaches recordings by vehicle (Server 2.2.0). Never to an older one.
+    const QString vehicle = FleetTelemetry::cleanVehicle(_entry.value(QStringLiteral("vehicle_key")).toString());
+    if (!vehicle.isEmpty() && _env.attachesByVehicle && _env.attachesByVehicle()) {
+        body[QStringLiteral("vehicle")] = vehicle;
+    }
     _entry[QStringLiteral("state")] = QStringLiteral("registering");
     _entry[QStringLiteral("detail")] = QString();
     _save();
@@ -552,11 +594,23 @@ void VideoUploader::_register(Kind kind)
     const QString path = registerPath(stationRoute ? QString() : _entry.value(QStringLiteral("flight_ref")).toString());
     qCInfo(VideoRecordLog) << "registering" << body.value(QStringLiteral("name")).toString()
                            << "sha256" << body.value(QStringLiteral("sha256")).toString();
-    _client->post(path, body, [this, session, kind](const HttpReply &r) {
+    const bool byFlightWithVehicle = body.contains(QStringLiteral("vehicle")) && path != registerPath(QString());
+    _client->post(path, body, [this, session, kind, byFlightWithVehicle](const HttpReply &r) {
         if (session != _session) {
             return;
         }
         _answered |= r.netOk;
+        if (r.netOk && r.status == 409 && byFlightWithVehicle
+            && r.error.contains(QStringLiteral("names vehicle"), Qt::CaseInsensitive)) {
+            // Server 2.3.0: the named flight is another aircraft's. Announce it
+            // to the station: the server attaches it to that vehicle's own
+            // flight by time, or it waits there for an operator.
+            qCInfo(VideoRecordLog) << "the flight named is another vehicle's; registering by station instead";
+            _entry[QStringLiteral("station_route")] = true;
+            _save();
+            _register(kind);
+            return;
+        }
         if (r.netOk && r.status == 409) {
             if (r.error.contains(QStringLiteral("licen"), Qt::CaseInsensitive)) {
                 _backoff(r.error, r.retryAfter);
@@ -565,6 +619,31 @@ void VideoUploader::_register(Kind kind)
                       ? tr("The Fleet Server already has a different recording with this name.") : r.error,
                       true);
             }
+            return;
+        }
+        if (r.netOk && r.status == 404 && !_entry.value(QStringLiteral("flight_ref")).toString().isEmpty()
+            && !_entry.value(QStringLiteral("station_route")).toBool()
+            && _entry.value(QStringLiteral("keep_without_ref")).toBool()
+            && !(_env.attachesByVehicle && _env.attachesByVehicle())) {
+            // Round 3, MUST-2: a flight this station has not yet seen taken in a
+            // report is most likely still in the report queue (an offline
+            // flight): try the flight route again later.
+            const QString ref = _entry.value(QStringLiteral("flight_ref")).toString();
+            const bool lastTry = _entry.value(QStringLiteral("attempts")).toInt() + 1 >= kMaxAttempts;
+            if (_env.flightReported && !_env.flightReported(ref) && !lastTry) {
+                _backoff(tr("the Fleet Server does not know this flight yet"), r.retryAfter);
+                return;
+            }
+            // Round 5: out of tries, the flight never confirmed: kept here
+            // (with Retry), never parked and never sent by station alone.
+            // G118 round 2, item 5: by station alone an older server could attach
+            // it to another aircraft's flight; keep it here instead.
+            _entry[QStringLiteral("flight_unknown")] = true;
+            _entry[QStringLiteral("state")] = QStringLiteral("kept");
+            _entry[QStringLiteral("detail")] = keptNoFlightText();
+            _save();
+            emit changed();
+            _finish();
             return;
         }
         if (r.netOk && r.status == 404 && !_entry.value(QStringLiteral("flight_ref")).toString().isEmpty()

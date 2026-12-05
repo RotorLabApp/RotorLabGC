@@ -2,7 +2,7 @@
 
 Documentation for RotorLab GC 5.1.1. It describes what that release is designed to do, and names the source so you can check it.
 
-RotorLab GC 5.3.0, 5.4.0 and 5.5.0 change some of what these pages say, most of all how GC opens without a connection (a signed offline activation, and no vehicle connection until the device is activated), the new Linux AppImage, the 3D view of the plan, network video and recording, how ATAK command markers name their station (5.4.0), and DJI flight logs from folders and swarm control (5.5.0). [CHANGELOG.md](../CHANGELOG.md) lists every change in 5.3.0, 5.4.0 and 5.5.0; where it differs from these pages, it is the one that describes those releases.
+RotorLab GC 5.3.0, 5.4.0, 5.5.0 and 5.6.0 change some of what these pages say, most of all how GC opens without a connection (a signed offline activation, and no vehicle connection until the device is activated), the new Linux AppImage, the 3D view of the plan, network video and recording, how ATAK command markers name their station (5.4.0), DJI flight logs from folders (a preview) and swarm control (5.5.0), and swarm planning, swarm video and the export for DJI or Litchi (a preview) (5.6.0). The two DJI previews are not supported features and have not been tested with a DJI controller. [CHANGELOG.md](../CHANGELOG.md) lists every change in 5.3.0, 5.4.0, 5.5.0 and 5.6.0; where it differs from these pages, it is the one that describes those releases.
 
 | Page | What it covers |
 |---|---|

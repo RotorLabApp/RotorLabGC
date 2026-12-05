@@ -25,10 +25,15 @@
 #include "fleet/FleetConnector.h"
 #include "rotorlab/DjiLogSync.h"
 #include "rotorlab/RotorLabConnector.h"
+#include "rotorlab/FlightWatcher.h"
 #include "swarm/SwarmControl.h"
+#include "swarm/SwarmGroupPull.h"
+#include "swarm/SwarmPlanning.h"
+#include "planexport/DjiRouteExportController.h"
 #include "swarm/SwarmPolicy.h"
 #include "video/common/VideoTapRegistry.h"
 #include "video/record/VideoRecorder.h"
+#include "video/swarm/SwarmVideo.h"
 // G109: the live relay, where it is on the branch and the FFmpeg receiver is built.
 #if defined(QGC_FFMPEG_STREAMING) && __has_include("video/relay/VideoRelay.h")
 #define RLGC_VIDEO_RELAY
@@ -124,6 +129,38 @@ QQmlApplicationEngine *CustomPlugin::createQmlApplicationEngine(QObject *parent)
         return RotorLabConnector::instance()->resolvedAssetName(sysid);
     });
     _qmlEngine->rootContext()->setContextProperty(QStringLiteral("SwarmControl"), SwarmControl::instance());
+    // G117: swarm planning in the Plan view (a plan per aircraft, upload per
+    // aircraft, the upload summary with a spacing re-check, and start), as
+    // `SwarmPlanning`. Shown only with two or more aircraft connected.
+    _qmlEngine->rootContext()->setContextProperty(QStringLiteral("SwarmPlanning"), SwarmPlanning::instance());
+    // G119: the Plan view's export for DJI's flight apps, a KML route and
+    // Litchi, a preview (planexport/DjiRouteExport.h), as `DjiRouteExport`.
+    _qmlEngine->rootContext()->setContextProperty(QStringLiteral("DjiRouteExport"), DjiRouteExportController::instance());
+    // A library download asked for a row that fails clears the wait.
+    (void) QObject::connect(RotorLabConnector::instance(), &RotorLabConnector::missionFailed,
+                            SwarmPlanning::instance(), &SwarmPlanning::libraryFailed);
+    // G117 part 2: pull a mission group from RotorLab (reads only, on the
+    // connector's Device Key), as `SwarmGroupPull`. A flight that begins with
+    // a pulled leg on board is filed with that leg's sortie_id.
+    SwarmGroupPull::instance()->setClient(RotorLabConnector::instance()->client(), [] {
+        RotorLabConnector *const c = RotorLabConnector::instance();
+        return c->enabled() && c->configured();
+    }, [] {
+        // The server and key as last applied: another server or key clears the pull.
+        RotorLabConnector *const c = RotorLabConnector::instance();
+        return c->baseUrl() + QLatin1Char('|') + QString::number(c->credentialGeneration());
+    });
+    (void) QObject::connect(RotorLabConnector::instance(), &RotorLabConnector::stateChanged,
+                            SwarmGroupPull::instance(), &SwarmGroupPull::stationChanged);
+    (void) QObject::connect(RotorLabConnector::instance(), &RotorLabConnector::identityChanged,
+                            SwarmGroupPull::instance(), &SwarmGroupPull::stationChanged);
+    _qmlEngine->rootContext()->setContextProperty(QStringLiteral("SwarmGroupPull"), SwarmGroupPull::instance());
+    FlightWatcher::setSortieSource([](int sysid) {
+        return SwarmPlanning::instance()->sortieOnAircraft(sysid);
+    });
+    // G118: per-aircraft video feeds (video settings) and the Fly view grid,
+    // as `SwarmVideo`. Off by default; with it off nothing about video changes.
+    _qmlEngine->rootContext()->setContextProperty(QStringLiteral("SwarmVideo"), SwarmVideo::instance());
 
     // G95: local video recording, as `VideoRecorder` for its settings section
     // and the Fly view status chip. Present in every build; `available` is

@@ -93,6 +93,10 @@ public:
 
     /// File-name safe: letters, digits, '-' and '_' only, at most 40 characters.
     static QString safeName(const QString &text);
+    /// G118: a part's file name before "-pNN.mp4": station-camera-stamp, or
+    /// station-camera-tag-stamp with a tag (the active aircraft's name while
+    /// two or more vehicles are connected).
+    static QString partBase(const QString &station, const QString &camera, const QString &tag, const QString &stamp);
 
     // --- control: call on the writer's thread (VideoRecorder queues these) ---
 
@@ -105,6 +109,27 @@ public:
     /// The Fleet server, station id and station name bound to new parts.
     Q_INVOKABLE void setBinding(const QString &baseUrl, int stationId, const QString &station);
     Q_INVOKABLE void setSource(const QString &redactedSource);
+    /// G118: the tag new parts carry in their file name, or empty.
+    Q_INVOKABLE void setFileTag(const QString &tag) { _fileTag = tag; }
+    /// G118 M4: close the open part now; the next keyframe starts the next part.
+    /// With `gate` (round 2, item 4: the main source is changing), packets of
+    /// the stream generation that was running are dropped until another
+    /// generation arrives, so the next part never starts on the old stream.
+    /// `generation` is the receiver tap's generation when the change was
+    /// decided (round 3): exactly that one is dropped; 0 drops nothing.
+    Q_INVOKABLE void cutPart(bool gate = false, quint64 generation = 0);
+    /// Round 3, MUST-1: the main video did not restart, so the stream that
+    /// runs is the new aircraft's: its next keyframe opens the part.
+    Q_INVOKABLE void releaseGate() { _gateOn = false; }
+    /// G118 round 2, item 5: the vehicle string this station reports for the
+    /// followed aircraft, and whether a part without a flight ref is kept here
+    /// on a server that cannot attach by vehicle. Written in the header and the entry.
+    /// While a part is open the change is also written to its time map
+    /// (round 4), so a part recovered after a crash keeps it.
+    Q_INVOKABLE void setAttach(const QString &vehicleKey, bool keepWithoutRef);
+    /// G118 M4: while the recorder follows one aircraft, arm, disarm and ref
+    /// marks of other aircraft never add their flight ref to a part.
+    Q_INVOKABLE void setOnlyVehicleRefs(bool on) { _onlyVehicleRefs = on; }
     /// Start reading from a tap consumer (wakes this object's thread).
     void attachConsumer(std::shared_ptr<VideoPacketConsumer> consumer);
     /// Stop reading; returns the consumer so the caller can detach it.
@@ -148,6 +173,14 @@ private:
     QString _source;
     int     _sysid = 0;
     QString _vehicleName;
+    QString _fileTag;                   ///< G118
+    bool    _onlyVehicleRefs = false;   ///< G118 M4
+    QString _vehicleKey;                ///< G118 round 2, item 5
+    bool    _keepWithoutRef = false;
+    bool    _partKeep = false;          ///< keepWithoutRef at any time while this part was open
+    bool    _gateOn = false;            ///< G118 round 2, item 4
+    quint64 _gateGeneration = 0;
+    quint64 _lastGeneration = 0;
     QString _flightRef;
 
     bool    _wanted = false;

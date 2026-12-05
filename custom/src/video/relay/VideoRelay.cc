@@ -9,11 +9,14 @@
 #include "FleetLiveTransport.h"
 #include "LiveSession.h"
 #include "RelayPipeline.h"
+#include "SwarmRelay.h"
 
+#include "VideoReceiver.h"
 #include "VideoTapRegistry.h"
 
 #include "fleet/FleetConnector.h"
 #include "fleet/FleetStore.h"
+#include "video/swarm/SwarmVideo.h"
 
 #include "MultiVehicleManager.h"
 #include "QmlObjectListModel.h"
@@ -30,6 +33,8 @@ const QString kGroup = QStringLiteral("VideoRelay");
 const QString kModeKey = QStringLiteral("stationMode");
 const QString kQualityKey = QStringLiteral("quality");
 const QString kCameraKey = QStringLiteral("camera");
+const QString kSwarmQualityKey = QStringLiteral("swarmQuality");
+const QString kBudgetKey = QStringLiteral("budgetMbps");
 
 bool validMode(const QString &m)
 {
@@ -140,6 +145,33 @@ VideoRelay::VideoRelay(QObject *parent)
         connect(fc, &FleetConnector::stateChanged, this, &VideoRelay::_onFleetState);
     }
 
+    // G118: one stream per aircraft.
+    _swarm = new SwarmRelay(this);
+    connect(_swarm, &SwarmRelay::changed, this, [this]() {
+        if (hideFlyViewVideo() != _swarmHidden) {
+            _swarmHidden = hideFlyViewVideo();
+            emit changed();
+        }
+        _updateStatus();
+    });
+    connect(_swarm, &SwarmRelay::syncWanted, this, &VideoRelay::_evaluate);
+    connect(_swarm, &SwarmRelay::revoked, this, &VideoRelay::_onSwarmRevoked);
+    SwarmVideo *const sv = SwarmVideo::instance();
+    // Direct: the tap is let go before its receiver stops or moves on.
+    connect(sv, &SwarmVideo::relayFeedReleasing, this, [this](int key) {
+        if (_swarm) {
+            _swarm->release(key);
+        }
+    }, Qt::DirectConnection);
+    // Queued: after the change is complete. SwarmVideo refreshes once a second,
+    // which also brings a new server capability, report name, flight or roster.
+    connect(sv, &SwarmVideo::relayChanged, this, [this]() {
+        if (_swarmMode || _perAircraftWanted()) {
+            _evaluate();
+        }
+    }, Qt::QueuedConnection);
+    connect(sv, &SwarmVideo::settingsChanged, this, &VideoRelay::changed);
+
     _statusTimer.setInterval(1000);
     connect(&_statusTimer, &QTimer::timeout, this, [this]() {
         // At arm the stream is named with the flight's ref; after landing, "".
@@ -168,6 +200,9 @@ VideoRelay::VideoRelay(QObject *parent)
 
 VideoRelay::~VideoRelay()
 {
+    delete _swarm;
+    _swarm = nullptr;
+    _swarmMode = false;
     _stopRelay(false);
     RelayPipeline *p = _pipeline;
     QMetaObject::invokeMethod(p, [p]() { p->stop(); }, Qt::BlockingQueuedConnection);
@@ -186,6 +221,9 @@ void VideoRelay::_loadSettings()
     _quality = _qualitySet ? q : RelayQuality::Low;
     const QString cam = s.value(kCameraKey, QStringLiteral("main")).toString().left(32);
     _camera = cam.isEmpty() ? QStringLiteral("main") : cam;
+    // G118: several streams are Low unless the operator chose otherwise.
+    _swarmQuality = relayQualityFromKey(s.value(kSwarmQualityKey).toString(), q) ? q : RelayQuality::Low;
+    _budgetMbps = SwarmRelay::clampBudget(s.value(kBudgetKey, SwarmRelay::kDefaultBudgetMbps).toInt());
     s.endGroup();
 }
 
@@ -272,6 +310,9 @@ void VideoRelay::_onFleetState()
     const bool suspended = fc && fc->suspended();
 
     if (fleetRevoked(state)) {
+        if (_swarm) {
+            _swarm->revoke();
+        }
         if (_running || _session->state() != LiveSession::State::Idle) {
             // Abort what is on the wire and drop the backlog; no DELETE.
             _stopRelay(true);
@@ -402,11 +443,68 @@ void VideoRelay::setQuality(const QString &key)
     if (_session->state() == LiveSession::State::Stopped) {
         _session->stop();
     }
+    if (_swarm) {
+        _swarm->retry();
+    }
     _updateOffer();
+}
+
+void VideoRelay::setSwarmQuality(const QString &key)
+{
+    RelayQuality q;
+    if (!relayQualityFromKey(key, q) || q == _swarmQuality) {
+        return;
+    }
+    _swarmQuality = q;
+    QSettings().setValue(kGroup + QLatin1Char('/') + kSwarmQualityKey, key);
+    _swarm->retry();
+    emit changed();
+    _evaluate();
+}
+
+void VideoRelay::setBudgetMbps(int mbps)
+{
+    mbps = SwarmRelay::clampBudget(mbps);
+    if (mbps == _budgetMbps) {
+        return;
+    }
+    _budgetMbps = mbps;
+    QSettings().setValue(kGroup + QLatin1Char('/') + kBudgetKey, mbps);
+    _swarm->retry();
+    emit changed();
+    _evaluate();
+}
+
+QVariantList VideoRelay::budgetOptions() const
+{
+    return {1, 2, 3, 4, 6, 8, 12, 16, 24, 40, 100};
+}
+
+QVariantList VideoRelay::swarmQualityOptions() const
+{
+    QVariantList out;
+    // Each feed's own codec is judged per stream; these are the levels this
+    // computer can offer for an H.264 camera.
+    const QualityOffer offer = QualityOffer::compute(VideoTapCodec::H264, false, _probe.chosen.ok);
+    for (RelayQuality q : offer.levels) {
+        out << QVariantMap{{QStringLiteral("key"), relayQualityKey(q)},
+                           {QStringLiteral("text"), QualityOffer::levelText(q)}};
+    }
+    return out;
+}
+
+bool VideoRelay::perAircraftShown() const
+{
+    return SwarmVideo::instance()->enabled()
+           && FleetStore::serverHasCapability(QString::fromLatin1(FleetStore::kCapabilityVideoVehicle));
 }
 
 bool VideoRelay::hideFlyViewVideo() const
 {
+    if (_swarmMode) {
+        // Hidden only while the active aircraft's own picture is being forwarded.
+        return _mode == QLatin1String("forward") && available() && _fleetReady && _swarm && _swarm->activeAttached();
+    }
     // Only when forwarding is actually in effect: never hide the picture for a
     // relay that cannot run.
     return _mode == QLatin1String("forward") && available() && _tap && _fleetReady && _offer.relayAllowed;
@@ -414,11 +512,17 @@ bool VideoRelay::hideFlyViewVideo() const
 
 bool VideoRelay::forwarding() const
 {
+    if (_swarmMode) {
+        return _swarm && _swarm->forwarding();
+    }
     return _running && _session->state() == LiveSession::State::Live && _session->sentFragments() > 0;
 }
 
 bool VideoRelay::canRetry() const
 {
+    if (_swarmMode) {
+        return _swarm && _swarm->canRetry();
+    }
     return _capStopped || _session->state() == LiveSession::State::Stopped;
 }
 
@@ -430,13 +534,78 @@ void VideoRelay::retry()
     if (_session->state() == LiveSession::State::Stopped) {
         _session->stop();
     }
+    if (_swarm) {
+        _swarm->retry();
+    }
     _updateOffer();
 }
 
 // ---------------------------------------------------------------- run
 
+bool VideoRelay::usePerAircraft(bool relaySwarm, const QStringList &serverCapabilities)
+{
+    return relaySwarm && serverCapabilities.contains(QString::fromLatin1(FleetStore::kCapabilityVideoVehicle));
+}
+
+bool VideoRelay::_perAircraftWanted() const
+{
+    return usePerAircraft(SwarmVideo::instance()->relaySwarm(), FleetStore::serverCapabilities());
+}
+
+void VideoRelay::_evaluateSwarm()
+{
+    SwarmVideo *const sv = SwarmVideo::instance();
+    if (statusVisible() && available() && _fleetReady && _probed) {
+        SwarmRelay::Settings settings;
+        settings.stationQuality = _quality;
+        settings.stationQualitySet = _qualitySet;
+        settings.swarmQuality = _swarmQuality;
+        settings.encoder = _probe.chosen;
+        settings.camera = _camera;
+        settings.budgetMbps = _budgetMbps;
+        FleetConnector *const fc = FleetConnector::instance();
+        _swarm->sync(SwarmRelay::feedsFrom(sv->relayRows(), VideoTapRegistry::receiver(), sv->decodeCap(),
+                                           fc ? fc->assets() : QVariantList()),
+                     settings);
+    } else {
+        _swarm->stopAll();
+    }
+    sv->setRelayDemand(_swarm->wantedKeys());
+    _updateStatus();
+}
+
+void VideoRelay::_onSwarmRevoked()
+{
+    // A 401 on one aircraft's stream: the same as on the one stream.
+    _revoked = true;
+    _setFleetReady(false);
+    _swarm->revoke();
+    _evaluate();
+}
+
 void VideoRelay::_evaluate()
 {
+    if (!_swarm) {
+        return;
+    }
+    const bool swarm = _perAircraftWanted();
+    if (swarm != _swarmMode) {
+        _swarmMode = swarm;
+        if (swarm) {
+            if (_running) {
+                _stopRelay(false);      // the one stream ends first
+            }
+        } else {
+            _swarm->stopAll();
+            SwarmVideo::instance()->setRelayDemand({});
+        }
+        qCInfo(VideoRelayLog) << (swarm ? "live relay: one stream per aircraft" : "live relay: one stream");
+        emit changed();
+    }
+    if (_swarmMode) {
+        _evaluateSwarm();
+        return;
+    }
     const bool want = statusVisible() && available() && _tap && _fleetReady && _offer.relayAllowed
                       && _offer.offers(_effective) && !_capStopped
                       && _session->state() != LiveSession::State::Stopped
@@ -666,6 +835,9 @@ void VideoRelay::_updateStatus()
         chip = tr("Relay stopped");
     } else if (!_fleetReady) {
         text = notEnrolledText();
+    } else if (_swarmMode) {
+        text = _probed ? _swarm->statusText() : tr("Checking for a video encoder...");
+        chip = _probed ? _swarm->chipText() : tr("Relay waiting");
     } else if (!_offer.relayAllowed) {
         text = _offer.reason;
         chip = tr("Relay off");
@@ -678,8 +850,14 @@ void VideoRelay::_updateStatus()
     } else if (_running && _guard.paused()) {
         text = guardPausedText(levelName(_effective));
         chip = tr("Relay paused");
+    } else if (_session->startRateLimited()) {
+        text = LiveSession::startRateText(_session->retryInSeconds());
+        chip = tr("Relay waiting");
     } else if (s == LiveSession::State::Paused) {
         text = pausedText(_session->retryInSeconds());
+        chip = tr("Relay paused");
+    } else if (_session->memoryFull()) {
+        text = LiveSession::memoryFullText();
         chip = tr("Relay paused");
     } else if (forwarding()) {
         text = forwardingText(_session->serverLabel(), levelName(_effective),

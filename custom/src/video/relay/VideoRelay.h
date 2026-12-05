@@ -30,6 +30,12 @@
  * The armed flight's ref is named on the open stream (PATCH /live/<id>) at
  * arm, and cleared after landing; the stream is never restarted for it.
  *
+ * G118: while the enrolled server lists "video_vehicle" and per-aircraft video
+ * is on with two or more aircraft, this one stream is replaced by one stream
+ * per aircraft feed (SwarmRelay.h), at "Low" unless the operator chose
+ * otherwise (key swarmQuality) and within the station's bandwidth budget (key
+ * budgetMbps, 4 Mb/s by default).
+ *
  * Relaying happens only while the Fleet Connector is enrolled, not suspended
  * (the RotorLab Connector is not the route) and not revoked. Revocation (a 401,
  * or the connector going to Revoked or NotConnected) stops it at once and it
@@ -46,6 +52,7 @@
 
 #include <QtCore/QObject>
 #include <QtCore/QPointer>
+#include <QtCore/QStringList>
 #include <QtCore/QThread>
 #include <QtCore/QTimer>
 #include <QtCore/QVariantList>
@@ -53,6 +60,7 @@
 class FleetLiveTransport;
 class LiveSession;
 class RelayPipeline;
+class SwarmRelay;
 
 class VideoRelay : public QObject
 {
@@ -74,6 +82,12 @@ class VideoRelay : public QObject
     Q_PROPERTY(QString encoderText READ encoderText NOTIFY changed)
     Q_PROPERTY(QString enrollmentNote READ enrollmentNote NOTIFY changed)
     Q_PROPERTY(bool canRetry READ canRetry NOTIFY statusChanged)
+    /// G118: the per-aircraft settings apply (the server can, and per-aircraft video is on).
+    Q_PROPERTY(bool perAircraftShown READ perAircraftShown NOTIFY changed)
+    Q_PROPERTY(QString swarmQuality READ swarmQuality WRITE setSwarmQuality NOTIFY changed)
+    Q_PROPERTY(QVariantList swarmQualityOptions READ swarmQualityOptions NOTIFY changed)
+    Q_PROPERTY(int budgetMbps READ budgetMbps WRITE setBudgetMbps NOTIFY changed)
+    Q_PROPERTY(QVariantList budgetOptions READ budgetOptions CONSTANT)
 
 public:
     explicit VideoRelay(QObject *parent = nullptr);
@@ -104,11 +118,23 @@ public:
     QString encoderText() const;
     QString enrollmentNote() const;
     bool canRetry() const;
+    bool perAircraftShown() const;
+    QString swarmQuality() const { return relayQualityKey(_swarmQuality); }
+    void setSwarmQuality(const QString &key);
+    QVariantList swarmQualityOptions() const;
+    int budgetMbps() const { return _budgetMbps; }
+    void setBudgetMbps(int mbps);
+    QVariantList budgetOptions() const;
+    /// G118: one stream per aircraft now, instead of the one stream.
+    bool perAircraft() const { return _swarmMode; }
 
     /// The operator's "Try again" after a stop (cap, 415, 400, pin).
     Q_INVOKABLE void retry();
 
     // --- logic, static for the tests ---------------------------------------
+    /// G118: one stream per aircraft only while per-aircraft video is on with
+    /// two or more aircraft (`relaySwarm`) and the server lists "video_vehicle".
+    static bool usePerAircraft(bool relaySwarm, const QStringList &serverCapabilities);
     /// Fleet Connector state (FleetConnector::State as int) to "may relay".
     static bool fleetAllows(int state, bool enrolled, bool suspended);
     /// True when that state means the station's token is gone or refused.
@@ -156,6 +182,9 @@ private:
     void _applyGuard();
     QString _flightRef() const;
     void _setFleetReady(bool ready);
+    bool _perAircraftWanted() const;
+    void _evaluateSwarm();
+    void _onSwarmRevoked();
 
     QThread _thread;
     RelayPipeline *_pipeline = nullptr;
@@ -186,6 +215,12 @@ private:
     bool _videoSeen = false;
     QString _encoderFail;
     BitrateGuard _guard;
+
+    SwarmRelay *_swarm = nullptr;
+    bool _swarmMode = false;
+    bool _swarmHidden = false;
+    RelayQuality _swarmQuality = RelayQuality::Low;
+    int _budgetMbps = 4;
 
     QTimer _statusTimer;
     QTimer _tapTimer;

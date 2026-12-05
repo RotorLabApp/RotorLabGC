@@ -28,6 +28,7 @@ Button {
     property real   pointSize:      ScreenTools.defaultFontPointSize
 
     property alias wrapMode:            text.wrapMode
+    property alias textFormat:          text.textFormat     ///< RotorLab GC: Text.PlainText for text from a server
     property alias horizontalAlignment: text.horizontalAlignment
     property alias backgroundColor:     backRect.color
     property alias textColor:           text.color

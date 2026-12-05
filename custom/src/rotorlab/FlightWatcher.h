@@ -33,6 +33,8 @@
 #include <QtCore/QTimer>
 #include <QtPositioning/QGeoCoordinate>
 
+#include <functional>
+
 class Vehicle;
 
 class FlightWatcher : public QObject
@@ -61,7 +63,17 @@ public:
         /// person completes it. `lastSeenAt` is when GC lost it.
         bool      landingUnknown = false;
         QDateTime lastSeenAt;
+        /// G117: the RotorLab sortie of the pulled group leg GC uploaded to
+        /// this aircraft, read on the arming edge that began the flight.
+        /// Empty when the flight did not start with such a leg on board.
+        QString   sortieId;
     };
+
+    /// G117: who says which sortie an aircraft flies, read on the arming edge
+    /// of a new flight (SwarmPlanning::sortieOnAircraft). Unset: none.
+    using SortieSource = std::function<QString(int sysid)>;
+    static void setSortieSource(SortieSource source);
+    static SortieSource currentSortieSource();
 
     /// A sortie that has disarmed but not yet settled is written here at
     /// every disarm, so closing GC inside the 30 s window does not lose it.
@@ -110,6 +122,7 @@ signals:
 private:
     friend class RotorLabSpoolTest;
     friend class DjiLogSyncTest;
+    friend class SwarmGroupPullTest;
 
     void _watch(Vehicle *vehicle);
     /// A vehicle went away (its last link closed, or it was removed). If it
@@ -142,8 +155,14 @@ private:
     void _setArmed(int sysid, bool armed, const QGeoCoordinate &armedAt);
     void _sample();
     void _settle();
+    struct Live;
+    /// One disarmed flight is complete: flightComplete() when long enough,
+    /// then its record is reset for the next one.
+    void _closeFlight(int sysid, Live &live);
     /// Every disarmed sortie still inside its window, to pendingPath().
-    void _persistPending();
+    /// `closed`: a flight was just reported while another aircraft is armed,
+    /// so the file is written even when nothing else is pending.
+    void _persistPending(bool closed = false);
     /// Report what the last run left in pendingPath(), then clear it.
     void _restorePending();
 
@@ -159,6 +178,7 @@ private:
         bool      lost = false;         ///< removed while armed; still counts as armed
         qint64    lostAtMs = 0;
         double    accumulatedS = 0;     ///< across a touch-and-go
+        QString   sortieId;             ///< G117, read when the flight began
     };
 
     QHash<int, Live> _live;

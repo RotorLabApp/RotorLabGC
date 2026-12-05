@@ -64,6 +64,13 @@ MockLink::MockLink(SharedLinkConfigurationPtr &config, QObject *parent)
 {
     // qCDebug(MockLinkLog) << Q_FUNC_INFO << this;
 
+    // RotorLab GC: a MAVLink system ID is one byte. A long unit test run
+    // starts more mock aircraft than 128..255 holds, and an ID past 255 never
+    // makes a vehicle; start again at 128 (mocks are disconnected between tests).
+    if (_nextVehicleSystemId > 250) {
+        _nextVehicleSystemId = 128;
+    }
+
     // Initialize 5 ADS-B vehicles with different starting conditions _numberOfVehicles
     _adsbVehicles.resize(_numberOfVehicles);
     for (int i = 0; i < _numberOfVehicles; ++i) {
@@ -113,11 +120,14 @@ MockLink::~MockLink()
 bool MockLink::_connect()
 {
     if (!_connected) {
-        _connected = true;
-        mavlink_status_t *const mavlinkStatus = mavlink_get_channel_status(mavlinkChannel());
-        mavlinkStatus->flags &= ~MAVLINK_STATUS_FLAG_OUT_MAVLINK1;
-        mavlink_status_t *const auxStatus = mavlink_get_channel_status(_getMavlinkAuxChannel());
-        auxStatus->flags &= ~MAVLINK_STATUS_FLAG_OUT_MAVLINK1;
+        {
+            const QMutexLocker locker(&_workerMutex);
+            mavlink_status_t *const mavlinkStatus = mavlink_get_channel_status(mavlinkChannel());
+            mavlinkStatus->flags &= ~MAVLINK_STATUS_FLAG_OUT_MAVLINK1;
+            mavlink_status_t *const auxStatus = mavlink_get_channel_status(_getMavlinkAuxChannel());
+            auxStatus->flags &= ~MAVLINK_STATUS_FLAG_OUT_MAVLINK1;
+            _connected = true;
+        }
         emit connected();
     }
 
@@ -128,14 +138,22 @@ void MockLink::disconnect()
 {
     _missionItemHandler->shutdown();
 
-    if (_connected) {
+    bool wasConnected = false;
+    {
+        // Waits for a worker task that is packing; none starts packing after this.
+        const QMutexLocker locker(&_workerMutex);
+        wasConnected = _connected;
         _connected = false;
+    }
+    if (wasConnected) {
+        // Not under the lock: LinkManager frees the channel from here.
         emit disconnected();
     }
 }
 
 void MockLink::run1HzTasks()
 {
+    const QMutexLocker locker(&_workerMutex);
     if (!_mavlinkStarted || !_connected) {
         return;
     }
@@ -172,6 +190,7 @@ void MockLink::run1HzTasks()
 
 void MockLink::run10HzTasks()
 {
+    const QMutexLocker locker(&_workerMutex);
     if (linkConfiguration()->isHighLatency()) {
         return;
     }
@@ -191,6 +210,7 @@ void MockLink::run10HzTasks()
 
 void MockLink::run500HzTasks()
 {
+    const QMutexLocker locker(&_workerMutex);
     if (linkConfiguration()->isHighLatency()) {
         return;
     }
@@ -204,6 +224,10 @@ void MockLink::run500HzTasks()
 
 void MockLink::sendStatusTextMessages()
 {
+    const QMutexLocker locker(&_workerMutex);
+    if (!_connected) {
+        return;
+    }
     _sendStatusTextMessages();
 }
 
@@ -521,6 +545,12 @@ void MockLink::_writeBytes(const QByteArray &bytes)
 
 void MockLink::_writeBytesQueued(const QByteArray &bytes)
 {
+    // RotorLab GC: queued before a disconnect, delivered after it: the
+    // channels are free by now.
+    if (!_connected) {
+        return;
+    }
+
     if (_inNSH) {
         _handleIncomingNSHBytes(bytes.constData(), bytes.length());
         return;
@@ -1056,8 +1086,26 @@ void MockLink::_handleCommandLong(const mavlink_message_t &msg)
     _receivedMavCommandCountMap[static_cast<MAV_CMD>(request.command)]++;
 
     uint8_t commandResult = MAV_RESULT_UNSUPPORTED;
+    int missionCurrentAfterAck = -1;
 
     switch (request.command) {
+    case MAV_CMD_DO_SET_MISSION_CURRENT:
+        _lastSetMissionCurrentCommandSeq = static_cast<int>(request.param1);
+        switch (_setMissionCurrentMode.load()) {
+        case SetMissionCurrentAccept:
+            commandResult = MAV_RESULT_ACCEPTED;
+            missionCurrentAfterAck = static_cast<int>(request.param1);
+            break;
+        case SetMissionCurrentDeny:
+            commandResult = MAV_RESULT_DENIED;
+            break;
+        case SetMissionCurrentDrop:
+            return;
+        default:
+            commandResult = MAV_RESULT_UNSUPPORTED;
+            break;
+        }
+        break;
     case MAV_CMD_COMPONENT_ARM_DISARM:
         if (request.param1 == 0.0f) {
             _mavBaseMode &= ~MAV_MODE_FLAG_SAFETY_ARMED;
@@ -1157,6 +1205,28 @@ void MockLink::_handleCommandLong(const mavlink_message_t &msg)
         0     // target_component
     );
     respondWithMavlinkMessage(commandAck);
+    if (missionCurrentAfterAck >= 0) {
+        sendMissionCurrent(missionCurrentAfterAck);
+    }
+}
+
+void MockLink::sendMissionCurrent(int seq)
+{
+    mavlink_message_t msg{};
+    (void) mavlink_msg_mission_current_pack_chan(
+        _vehicleSystemId,
+        _vehicleComponentId,
+        mavlinkChannel(),
+        &msg,
+        static_cast<uint16_t>(seq),
+        0,  // total
+        0,  // mission_state
+        0,  // mission_mode
+        0,  // mission_id
+        0,  // fence_id
+        0   // rally_points_id
+    );
+    respondWithMavlinkMessage(msg);
 }
 
 void MockLink::sendUnexpectedCommandAck(MAV_CMD command, MAV_RESULT ackResult)

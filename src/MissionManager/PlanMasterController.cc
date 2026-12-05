@@ -411,6 +411,39 @@ void PlanMasterController::loadFromFile(const QString& filename)
     }
 }
 
+bool PlanMasterController::loadFromJson(const QJsonObject& planJson, QString& errorString)
+{
+    QJsonObject json = planJson;
+    //-- Allow plugins to pre process the load
+    QGCCorePlugin::instance()->preLoadFromJson(this, json);
+
+    int version;
+    if (!JsonHelper::validateExternalQGCJsonFile(json, kPlanFileType, kPlanFileVersion, kPlanFileVersion, version, errorString)) {
+        return false;
+    }
+
+    QList<JsonHelper::KeyValidateInfo> rgKeyInfo = {
+        { kJsonMissionObjectKey,        QJsonValue::Object, true },
+        { kJsonGeoFenceObjectKey,       QJsonValue::Object, true },
+        { kJsonRallyPointsObjectKey,    QJsonValue::Object, true },
+    };
+    if (!JsonHelper::validateKeys(json, rgKeyInfo, errorString)) {
+        return false;
+    }
+
+    if (!_missionController.load(json[kJsonMissionObjectKey].toObject(), errorString) ||
+            !_geoFenceController.load(json[kJsonGeoFenceObjectKey].toObject(), errorString) ||
+            !_rallyPointController.load(json[kJsonRallyPointsObjectKey].toObject(), errorString)) {
+        return false;
+    }
+    //-- Allow plugins to post process the load
+    QGCCorePlugin::instance()->postLoadFromJson(this, json);
+    if (!offline()) {
+        setDirty(true);
+    }
+    return true;
+}
+
 QJsonDocument PlanMasterController::saveToJson()
 {
     QJsonObject planJson;

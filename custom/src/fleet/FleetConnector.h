@@ -118,6 +118,12 @@ public:
     ~FleetConnector() override;
 
     static FleetConnector *instance();
+    /// G118: the flight refs named by armed samples among the first `count`
+    /// samples of a report batch (a flight exists once an armed sample is taken).
+    static QStringList flightRefsIn(const QJsonArray &samples, int count);
+    /// G118: the refs a report answer proves the server stored: only
+    /// when every sample of the batch was taken (none refused or skipped).
+    static QStringList reportedFlightRefs(const QJsonObject &answer, const QJsonArray &batch);
 
     State   state() const { return _state; }
     QString stateText() const;

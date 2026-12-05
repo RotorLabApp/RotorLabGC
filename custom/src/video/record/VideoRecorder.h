@@ -72,6 +72,41 @@ private:
     Q_PROPERTY(QString uploadStatusText READ uploadStatusText NOTIFY queueChanged)
 
 public:
+    /// G118: the aircraft the recording is of, as the writer is told.
+    struct Target {
+        int     sysid = 0;              ///< 0: no aircraft (no sysid, no ref in the part)
+        QString name;
+        QString ref;
+        QString vehicleKey;             ///< the vehicle string this station reports for it
+        bool    following = false;      ///< SwarmVideo's override is on: the active aircraft
+        bool    keepWithoutRef = false; ///< following with two or more aircraft (round 2, item 5)
+    };
+    /// One change of the recorded aircraft, as queued to the writer.
+    struct FollowStep {
+        Target  target;
+        QString tag;
+        bool    cut = false;            ///< close the open part
+        bool    gate = false;           ///< and drop the old stream until the new one (item 4)
+        quint64 generation = 0;         ///< the tap generation to drop (round 3); 0: none
+    };
+    /// G118 M4 and round 2: the step for a new target, given the aircraft
+    /// last followed (updated). A part is cut when the followed aircraft or
+    /// following itself changes.
+    static FollowStep nextStep(const Target &target, const QString &tag, bool gate, int &followedSysid, bool &wasFollowing,
+                               quint64 generation = 0);
+    /// What the writer does for one step: close the open part (so no part
+    /// holds two aircraft), then the file tag, the vehicle and how it attaches.
+    static void followAircraft(RecordingWriter *writer, const FollowStep &step);
+    /// Round 2, item 3: the sysid to record when `removed` leaves: an armed
+    /// aircraft, else the active one, else 0.
+    static int sysidAfterRemoval(int current, int removed, const QList<int> &armed, int active);
+    /// Round 4: whether a gate decision releases the writer's gate.
+    /// `gateGen` is the generation of the gated step being decided;
+    /// `pendingGen` (updated) remembers a gated step whose restart happened
+    /// until the tap's generation `tapGen` has passed it. While one is
+    /// pending nothing releases, so the old stream stays dropped.
+    static bool releaseDecision(bool release, quint64 tapGen, quint64 gateGen, quint64 &pendingGen);
+
     explicit VideoRecorder(QObject *parent = nullptr);
     ~VideoRecorder() override;
 
@@ -127,6 +162,13 @@ private:
     void _watchVehicle(Vehicle *vehicle);
     void _onArmed(int sysid, bool armed);
     void _refreshRefs();
+    void _onRecordingTarget();          ///< G118 M4: follow the aircraft the main view shows
+    void _onGateDecided(bool release);  ///< G118 rounds 3 and 4
+    quint64 _gateGen = 0;               ///< the generation of the last gated step
+    quint64 _pendingGateGen = 0;        ///< a gated step that restarted, not yet passed
+    Target _target() const;
+    int     _followedSysid = 0;         ///< the aircraft last pushed while following
+    bool    _wasFollowing = false;
     QString _flightRef(int sysid) const;
     QString _stationName() const;
 

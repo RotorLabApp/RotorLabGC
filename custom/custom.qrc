@@ -29,6 +29,7 @@
     <qresource prefix="/custom/video">
         <file alias="VideoRecordSettings.qml">res/video/VideoRecordSettings.qml</file>
         <file alias="VideoRecordStatus.qml">res/video/VideoRecordStatus.qml</file>
+        <file alias="SwarmVideoSettings.qml">res/video/SwarmVideoSettings.qml</file>
     </qresource>
     <!-- License startup gate overlay (referenced directly by MainWindow) -->
     <qresource prefix="/custom/license">
@@ -48,5 +49,10 @@
     <qresource prefix="/custom/swarm">
         <file alias="VehicleStrip.qml">res/swarm/VehicleStrip.qml</file>
         <file alias="SwarmAlertBanner.qml">res/swarm/SwarmAlertBanner.qml</file>
+        <file alias="SwarmPlanPanel.qml">res/swarm/SwarmPlanPanel.qml</file>
+        <file alias="SwarmVideoGrid.qml">res/swarm/SwarmVideoGrid.qml</file>
+    </qresource>
+    <qresource prefix="/custom/planexport">
+        <file alias="DjiExportDialog.qml">res/planexport/DjiExportDialog.qml</file>
     </qresource>
 </RCC>

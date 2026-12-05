@@ -55,9 +55,15 @@ bool MockLinkMissionItemHandler::handleMessage(const mavlink_message_t &msg)
         // Acks are received back for each MISSION_ITEM message
         _handleMissionAck(msg);
         break;
-    case MAVLINK_MSG_ID_MISSION_SET_CURRENT:
-        // Sets the currently active mission item
+    case MAVLINK_MSG_ID_MISSION_SET_CURRENT: {
+        // Sets the currently active mission item (counted for tests)
+        mavlink_mission_set_current_t setCurrent{};
+        mavlink_msg_mission_set_current_decode(&msg, &setCurrent);
+        _lastMissionSetCurrentSeq = setCurrent.seq;
+        _missionSetCurrentCount++;
+        _mockLink->sendMissionCurrent(setCurrent.seq);
         break;
+    }
     case MAVLINK_MSG_ID_MISSION_CLEAR_ALL:
         _handleMissionClearAll(msg);
         break;
@@ -327,7 +333,11 @@ void MockLinkMissionItemHandler::_requestNextMissionItem(int sequenceNumber)
     if ((_failureMode == FailWriteRequest1Delayed) && (sequenceNumber == 1) && _failWriteRequest1Delay) {
         _failWriteRequest1Delay = false;
         qCDebug(MockLinkMissionItemHandlerLog) << "_requestNextMissionItem delaying MISSION_REQUEST 1 due to failure mode FailWriteRequest1Delayed";
-        QTimer::singleShot(_writeRequestDelayMs, this, [this]() { _requestNextMissionItem(1); });
+        QTimer::singleShot(_writeRequestDelayMs, this, [this]() {
+            if (_mockLink->isConnected()) {
+                _requestNextMissionItem(1);
+            }
+        });
         return;
     }
 

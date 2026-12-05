@@ -3,6 +3,7 @@
 #include "RecordingStore.h"
 #include "VideoUploader.h"
 #include "fleet/FleetStore.h"
+#include "fleet/FleetTelemetry.h"
 #include "net/HttpClient.h"
 
 #include <QtCore/QCryptographicHash>
@@ -368,6 +369,8 @@ struct Rig
     QByteArray sidecar;
     QString id;
     QString serverUrl;
+    bool byVehicle = false;             ///< G118: the server attaches by vehicle (Server 2.2.0)
+    std::shared_ptr<bool> reported = std::make_shared<bool>(true);   ///< G118: the flight was taken in a report
 
     bool start(const QString &flightRef = QStringLiteral("ref-1"), int unitMs = 1, qint64 videoBytes = 1000)
     {
@@ -432,6 +435,10 @@ struct Rig
         env.stationId = []() { return kStation; };
         env.token = []() { return QString::fromLatin1(kToken); };
         env.pin = []() { return QString(); };
+        const bool vehicle = byVehicle;
+        env.attachesByVehicle = [vehicle]() { return vehicle; };
+        const std::shared_ptr<bool> taken = reported;
+        env.flightReported = [taken](const QString &) { return *taken; };
         up = std::make_unique<VideoUploader>(store.get(), client.get(), env);
         up->setChunkBytes(400);
         up->setBackoffUnitMs(unitMs);
@@ -1086,4 +1093,225 @@ void VideoUploaderTest::_chunk413Parks()
     QVERIFY(plain.entry().value(QStringLiteral("detail")).toString().startsWith(
         QStringLiteral("The Fleet Server refused this upload chunk as too large.")));
     QVERIFY(QFile::exists(plain.entry().value(QStringLiteral("path")).toString()));
+}
+
+// G118 (round 2, item 5): a part recorded following one of two or more
+// aircraft, with no flight ref, is kept on an older server (which would
+// attach it to whichever flight of the station it overlaps).
+void VideoUploaderTest::_swarmPartKeptOnOlderServer()
+{
+    Rig rig;
+    QVERIFY(rig.start(QString()));
+    QJsonObject e = rig.entry();
+    e[QStringLiteral("keep_without_ref")] = true;
+    e[QStringLiteral("vehicle_key")] = QStringLiteral("ALPHA-1");
+    rig.store->upsert(e);
+    rig.up->kick();
+    QTRY_COMPARE_WITH_TIMEOUT(rig.state(), QStringLiteral("kept"), 5000);
+    QCOMPARE(rig.entry().value(QStringLiteral("detail")).toString(), VideoUploader::keptNoFlightText());
+    QTest::qWait(300);
+    QCOMPARE(rig.fleet.count("POST"), 0);           // nothing sent
+    QCOMPARE(rig.state(), QStringLiteral("kept"));
+
+    // A part with its flight ref still goes, by its flight
+    Rig withRef;
+    QVERIFY(withRef.start());
+    QJsonObject f = withRef.entry();
+    f[QStringLiteral("keep_without_ref")] = true;
+    withRef.store->upsert(f);
+    withRef.up->kick();
+    QTRY_COMPARE_WITH_TIMEOUT(withRef.state(), QStringLiteral("done"), 15000);
+    QVERIFY(!body(withRef.fleet.requests.at(0)).contains(QStringLiteral("vehicle")));
+
+    // Its flight unknown to an older server: kept, never by station alone
+    Rig unknown;
+    unknown.fleet.restrictFlights = true;
+    QVERIFY(unknown.start());
+    QJsonObject g = unknown.entry();
+    g[QStringLiteral("keep_without_ref")] = true;
+    unknown.store->upsert(g);
+    unknown.up->kick();
+    QTRY_COMPARE_WITH_TIMEOUT(unknown.state(), QStringLiteral("kept"), 5000);
+    QTest::qWait(300);
+    QCOMPARE(unknown.fleet.count("POST", "/api/gc/v1/stations/self/videos"), 0);
+    QCOMPARE(unknown.state(), QStringLiteral("kept"));
+}
+
+// G118 (round 2, item 5): a server that attaches by vehicle gets the part
+// with its vehicle string, by station when it has no flight ref.
+void VideoUploaderTest::_swarmPartSendsVehicle()
+{
+    Rig rig;
+    rig.byVehicle = true;
+    QVERIFY(rig.start(QString()));
+    QJsonObject e = rig.entry();
+    e[QStringLiteral("keep_without_ref")] = true;
+    e[QStringLiteral("vehicle_key")] = QStringLiteral("ALPHA-1");
+    rig.store->upsert(e);
+    rig.up->kick();
+    QTRY_COMPARE_WITH_TIMEOUT(rig.state(), QStringLiteral("done"), 15000);
+    QCOMPARE(rig.fleet.count("POST", "/api/gc/v1/stations/self/videos"), 2);
+    QCOMPARE(body(rig.fleet.requests.at(0)).value(QStringLiteral("vehicle")).toString(), QStringLiteral("ALPHA-1"));
+    QCOMPARE(body(rig.fleet.requests.at(1)).value(QStringLiteral("vehicle")).toString(), QStringLiteral("ALPHA-1"));
+
+    // An older server never gets `vehicle`, even when the part has one
+    Rig older;
+    QVERIFY(older.start());
+    QJsonObject f = older.entry();
+    f[QStringLiteral("vehicle_key")] = QStringLiteral("ALPHA-1");
+    older.store->upsert(f);
+    older.up->kick();
+    QTRY_COMPARE_WITH_TIMEOUT(older.state(), QStringLiteral("done"), 15000);
+    QVERIFY(!body(older.fleet.requests.at(0)).contains(QStringLiteral("vehicle")));
+}
+
+// G118 round 3, MUST-2: after an offline flight the part registers before the
+// report naming its flight is taken. That 404 waits and asks the flight route
+// again; only once a report naming the flight was taken does it mean the
+// flight is unknown (kept on an older server). Retry asks again.
+void VideoUploaderTest::_unknownFlightWaitsForReport()
+{
+    Rig rig;
+    rig.fleet.restrictFlights = true;
+    *rig.reported = false;
+    QVERIFY(rig.start(QStringLiteral("ref-1"), 100));
+    QJsonObject e = rig.entry();
+    e[QStringLiteral("keep_without_ref")] = true;
+    rig.store->upsert(e);
+    rig.up->kick();
+    QTRY_VERIFY_WITH_TIMEOUT(rig.entry().value(QStringLiteral("detail")).toString().contains(QStringLiteral("does not know this flight yet")), 5000);
+    QCOMPARE(rig.state(), QStringLiteral("waiting"));
+    QVERIFY(!rig.entry().value(QStringLiteral("flight_unknown")).toBool());
+    QCOMPARE(rig.fleet.count("POST", "/api/gc/v1/stations/self/videos"), 0);
+
+    // The report naming the flight was taken: now the 404 means unknown, kept
+    *rig.reported = true;
+    QTRY_COMPARE_WITH_TIMEOUT(rig.state(), QStringLiteral("kept"), 10000);
+    QVERIFY(rig.entry().value(QStringLiteral("flight_unknown")).toBool());
+    QCOMPARE(rig.fleet.count("POST", "/api/gc/v1/stations/self/videos"), 0);
+
+    // Retry asks the flight route again (the server now knows the flight)
+    rig.fleet.restrictFlights = false;
+    rig.up->retry(rig.id);
+    QVERIFY(!rig.entry().contains(QStringLiteral("flight_unknown")));
+    QTRY_COMPARE_WITH_TIMEOUT(rig.state(), QStringLiteral("done"), 15000);
+    QVERIFY(rig.fleet.count("POST", "/api/gc/v1/flights/ref-1/videos") >= 2);
+}
+
+// G118 round 5: a flight never confirmed in a report, on a server that
+// cannot attach by vehicle: at the last try the part is kept, not parked.
+void VideoUploaderTest::_unconfirmedFlightKeptAtLastTry()
+{
+    Rig rig;
+    rig.fleet.restrictFlights = true;
+    *rig.reported = false;
+    QVERIFY(rig.start(QStringLiteral("ref-1"), 1));
+    QJsonObject e = rig.entry();
+    e[QStringLiteral("keep_without_ref")] = true;
+    e[QStringLiteral("attempts")] = VideoUploader::kMaxAttempts - 1;
+    rig.store->upsert(e);
+    rig.up->kick();
+    QTRY_COMPARE_WITH_TIMEOUT(rig.state(), QStringLiteral("kept"), 5000);
+    QVERIFY(rig.entry().value(QStringLiteral("flight_unknown")).toBool());
+    QCOMPARE(rig.entry().value(QStringLiteral("detail")).toString(), VideoUploader::keptNoFlightText());
+    QCOMPARE(rig.fleet.count("POST", "/api/gc/v1/stations/self/videos"), 0);
+}
+
+// G118 round 6: a part that goes from kept to waiting (here the server now
+// attaches by vehicle) starts over: no old tries, no old backoff.
+void VideoUploaderTest::_keptThenWaitingStartsFresh()
+{
+    Rig rig;
+    QVERIFY(rig.start(QString()));
+    QJsonObject e = rig.entry();
+    e[QStringLiteral("keep_without_ref")] = true;
+    e[QStringLiteral("vehicle_key")] = QStringLiteral("ALPHA-1");
+    rig.store->upsert(e);
+    rig.up->kick();
+    QTRY_COMPARE_WITH_TIMEOUT(rig.state(), QStringLiteral("kept"), 5000);
+
+    rig.up.reset();
+    e = rig.entry();
+    e[QStringLiteral("attempts")] = VideoUploader::kMaxAttempts - 1;
+    e[QStringLiteral("backoff_index")] = 5;
+    e[QStringLiteral("next_try_ms")] = QDateTime::currentMSecsSinceEpoch() + 3600 * 1000;
+    rig.store->upsert(e);
+    rig.byVehicle = true;
+    rig.makeUploader(1);
+    rig.up->kick();
+    QTRY_COMPARE_WITH_TIMEOUT(rig.state(), QStringLiteral("done"), 15000);
+    QVERIFY(rig.entry().value(QStringLiteral("attempts")).toInt() < 2);
+}
+
+// Server 2.3.0: a recording sent to a flight of another vehicle is 409. It is
+// announced to the station instead, with its vehicle. Another 409 still parks.
+void VideoUploaderTest::_otherVehiclesFlightGoesByStation()
+{
+    Rig rig;
+    rig.byVehicle = true;
+    rig.fleet.hook = [](const Req &r, Resp &resp) {
+        if (r.method == "POST" && r.target == "/api/gc/v1/flights/ref-1/videos") {
+            resp = Resp::of(409).body({{QStringLiteral("error"),
+                                        QStringLiteral("This recording names vehicle ALPHA-1, but flight ref-1 is vehicle BRAVO.")}});
+            return true;
+        }
+        return false;
+    };
+    QVERIFY(rig.start());
+    QJsonObject e = rig.entry();
+    e[QStringLiteral("vehicle_key")] = QStringLiteral("ALPHA-1");
+    rig.store->upsert(e);
+    rig.up->kick();
+    QTRY_COMPARE_WITH_TIMEOUT(rig.state(), QStringLiteral("done"), 15000);
+    QCOMPARE(rig.fleet.count("POST", "/api/gc/v1/flights/ref-1/videos"), 1);
+    QCOMPARE(rig.fleet.count("POST", "/api/gc/v1/stations/self/videos"), 2);     // the video and its time map
+
+    Rig other;
+    other.byVehicle = true;
+    other.fleet.hook = [](const Req &r, Resp &resp) {
+        if (r.method == "POST" && r.target.endsWith("/videos")) {
+            resp = Resp::of(409).body({{QStringLiteral("error"),
+                                        QStringLiteral("A different file was announced under this name and start time.")}});
+            return true;
+        }
+        return false;
+    };
+    QVERIFY(other.start());
+    QJsonObject f = other.entry();
+    f[QStringLiteral("vehicle_key")] = QStringLiteral("ALPHA-1");
+    other.store->upsert(f);
+    other.up->kick();
+    QTRY_COMPARE_WITH_TIMEOUT(other.state(), QStringLiteral("parked"), 15000);
+    QCOMPARE(other.fleet.count("POST", "/api/gc/v1/stations/self/videos"), 0);
+}
+
+// Server 2.3.0 refuses control and invisible format characters in `vehicle`:
+// stripped wherever GC forms it, here the report name and a recording.
+void VideoUploaderTest::_vehicleStringStripped()
+{
+    const QString dirty = QStringLiteral("HA") + QChar(0x202E) + QStringLiteral("WK") + QChar(0x200B)
+                          + QStringLiteral("-3\n") + QChar(0xFEFF);
+    QCOMPARE(FleetTelemetry::cleanVehicle(dirty), QStringLiteral("HAWK-3"));
+    const char32_t drone = 0x1F681;
+    const QString pair = QString::fromUcs4(&drone, 1);
+    QCOMPARE(FleetTelemetry::cleanVehicle(pair), pair);                     // a character, kept whole
+    QCOMPARE(FleetTelemetry::cleanVehicle(QString(79, QLatin1Char('a')) + pair + QLatin1Char('b')),
+             QString(79, QLatin1Char('a')) + pair);                         // 80 characters
+
+    // The report name of a flight stored with such a name
+    FleetStore::setFlightState(229, {{QStringLiteral("active"), true}, {QStringLiteral("vehicle"), dirty}});
+    QCOMPARE(FleetTelemetry::reportedVehicle(229), QStringLiteral("HAWK-3"));
+    FleetStore::setFlightState(229, {{QStringLiteral("active"), true}, {QStringLiteral("vehicle"), QString(QChar(0x200B))}});
+    QVERIFY(!FleetTelemetry::reportedVehicle(229).isEmpty());                // never an empty name
+    FleetStore::setFlightState(229, {});
+
+    Rig rig;
+    rig.byVehicle = true;
+    QVERIFY(rig.start());
+    QJsonObject e = rig.entry();
+    e[QStringLiteral("vehicle_key")] = dirty;
+    rig.store->upsert(e);
+    rig.up->kick();
+    QTRY_COMPARE_WITH_TIMEOUT(rig.state(), QStringLiteral("done"), 15000);
+    QCOMPARE(body(rig.fleet.requests.at(0)).value(QStringLiteral("vehicle")).toString(), QStringLiteral("HAWK-3"));
 }

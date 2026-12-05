@@ -60,6 +60,8 @@ signals:
     /// A `.plan` is on disk and ready for PlanMasterController::loadFromFile().
     void planReady(const QString &filePath, const QString &missionName);
     void failed(const QString &why);
+    /// G117: the download of `missionId` failed (also signalled as failed()).
+    void downloadFailed(int missionId, const QString &why);
 
 private:
     QString _nameFor(int missionId) const;

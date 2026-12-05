@@ -330,6 +330,10 @@ ApplicationWindow {
     Connections {
         target: RotorLabConnector
         function onMissionPlanReady(filePath, missionName) {
+            // G117: a library mission asked for one aircraft's row goes to that row, not the Plan view.
+            if (SwarmPlanning.takeLibraryPlan(filePath, missionName)) {
+                return
+            }
             var open = function() {
                 // Close App Settings first. The mission is opened from a
                 // settings page, and the Plan view is BEHIND that overlay -

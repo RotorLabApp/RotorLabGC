@@ -98,6 +98,7 @@ RotorLabConnector::RotorLabConnector(QObject *parent)
     connect(_roster,  &RotorLabRoster::rosterChanged,   this, &RotorLabConnector::sortieChanged);
     connect(_missions, &MissionLibrary::planReady,      this, &RotorLabConnector::missionPlanReady);
     connect(_missions, &MissionLibrary::failed,         this, &RotorLabConnector::_setStatus);
+    connect(_missions, &MissionLibrary::downloadFailed, this, &RotorLabConnector::missionFailed);
     connect(_roster,  &RotorLabRoster::readinessChanged, this, &RotorLabConnector::rosterChanged);
     _maxLogBytes = RotorLabFiling::kMaxLogBytes;
 
@@ -485,6 +486,7 @@ void RotorLabConnector::_applyCredentials()
     _client->setBaseUrl(HttpClient::normalizeBaseUrl(RotorLabStore::baseUrl(),
                                                      /*allowLocalhostHttp*/ true));
     _client->setToken(Credential::load(RotorLabStore::keyAccount()));
+    ++_credentialGeneration;
 }
 
 void RotorLabConnector::setKeyAndVerify(const QString &key)
@@ -1057,6 +1059,15 @@ QJsonObject RotorLabConnector::_flightBody(const FlightWatcher::Flight &flight,
         b[QStringLiteral("lon")] = flight.lon;
     }
 
+    // G117: the RotorLab sortie of the pulled group leg this aircraft flew
+    // (read when the flight began). The server checks it is this
+    // organization's sortie.
+    bool sortieOk = false;
+    const int sortieId = flight.sortieId.toInt(&sortieOk);
+    if (sortieOk && sortieId > 0) {
+        b[QStringLiteral("sortie_id")] = sortieId;
+    }
+
     b[QStringLiteral("remarks")] = tr("Filed by RotorLab GC.");
 
     // Only what the operator actually set.
@@ -1295,6 +1306,9 @@ QJsonObject RotorLabConnector::_retryFlightBody(const QJsonObject &stored, int s
     f.hasPosition  = stored.contains(QStringLiteral("lat"));
     f.lat          = stored.value(QStringLiteral("lat")).toDouble();
     f.lon          = stored.value(QStringLiteral("lon")).toDouble();
+    if (stored.value(QStringLiteral("sortie_id")).toInt() > 0) {
+        f.sortieId = QString::number(stored.value(QStringLiteral("sortie_id")).toInt());
+    }
     const QString ref = stored.value(QStringLiteral("external_ref")).toString();
     return RotorLabFiling::retryFlightBody(stored, _flightBody(f, ref));
 }

@@ -6,6 +6,8 @@
 
 #include "LiveSession.h"
 
+#include "fleet/FleetTelemetry.h"
+
 #include <QtCore/QJsonObject>
 #include <QtCore/QRegularExpression>
 
@@ -18,12 +20,43 @@ constexpr int kOpenTimeoutMs = 15000;
 constexpr int kSendTimeoutMs = 10000;
 constexpr int kDeleteTimeoutMs = 5000;
 constexpr qint64 kRateWindowNs = 5'000'000'000LL;
+constexpr qint64 kForcedKeyGapNs = 10'000'000'000LL;
 
 } // namespace
 
 QString LiveSession::h265Text()
 {
     return tr("Live relay needs an H.264 camera on this computer.");
+}
+
+QString LiveSession::streamCapText()
+{
+    return tr("Live relay stopped: the Fleet Server allows no more live streams from this station. Another stream has to end first.");
+}
+
+QString LiveSession::memoryFullText()
+{
+    return tr("The Fleet Server's live video memory is full: parts of the picture are not taken. GC keeps trying.");
+}
+
+QString LiveSession::startRateText(int seconds)
+{
+    return tr("Waiting: the Fleet Server takes no more live stream starts right now, trying again in %1 s").arg(seconds);
+}
+
+void LiveSession::setVehicle(const QString &vehicle)
+{
+    _vehicle = FleetTelemetry::cleanVehicle(vehicle);
+}
+
+void LiveSession::setAircraftId(int id)
+{
+    id = std::max(0, id);
+    if (id == _wantAircraft) {
+        return;
+    }
+    _wantAircraft = id;
+    _kick();
 }
 
 QString LiveSession::revokedText()
@@ -64,6 +97,11 @@ LiveSession::LiveSession(LiveTransport *transport, QObject *parent)
             _setState(State::Waiting);
             _kick();
         }
+    });
+    _initTimer.setSingleShot(true);
+    connect(&_initTimer, &QTimer::timeout, this, [this]() {
+        _busy = false;          // the init segment again, on the same stream
+        _kick();
     });
 }
 
@@ -135,6 +173,15 @@ void LiveSession::start()
     _liveId.clear();
     _serverRef.clear();
     _refusedRef.reset();
+    _serverAircraft = 0;
+    _refusedAircraft = 0;
+    _streamCapped = false;
+    _budgetDrops = 0;
+    _budgetRun = 0;
+    _forcedKeyNs = 0;
+    _initRetryIndex = 0;
+    _initTimer.stop();
+    _startRateLimited = false;
     _sentInitId = 0;
     _nextSeq = 0;
     _had400 = false;
@@ -152,6 +199,8 @@ void LiveSession::_endWire(bool sendDelete)
 {
     ++_epoch;
     _retryTimer.stop();
+    _initTimer.stop();
+    _budgetRun = 0;
     const QString id = _liveId;
     if (_transport) {
         _transport->abortAll();
@@ -288,6 +337,11 @@ void LiveSession::_kick()
         _sendPatch();
         return;
     }
+    if (!_liveId.isEmpty() && !_vehicle.isEmpty() && _wantAircraft > 0 && _wantAircraft != _serverAircraft
+        && _wantAircraft != _refusedAircraft) {
+        _sendAircraftPatch();
+        return;
+    }
     if (_queue.empty()) {
         return;
     }
@@ -317,7 +371,8 @@ void LiveSession::_open()
     if (_flightRef) {
         _wantRef = cleanFlightRef(_flightRef());
     }
-    const QString flightRef = _wantRef;
+    // A ref the server refused is left out rather than refused again.
+    const QString flightRef = (_refusedRef && *_refusedRef == _wantRef) ? QString() : _wantRef;
     QJsonObject body{
         {QStringLiteral("camera"), _camera},
         {QStringLiteral("quality"), _quality},
@@ -329,14 +384,26 @@ void LiveSession::_open()
         {QStringLiteral("fps"), std::clamp(fmt.fps, 1, 240)},
         {QStringLiteral("flight_ref"), flightRef},
     };
+    // G118: only a stream of one aircraft carries these.
+    const int aircraft = _vehicle.isEmpty() ? 0 : _wantAircraft;
+    if (!_vehicle.isEmpty()) {
+        body.insert(QStringLiteral("vehicle"), _vehicle);
+        if (aircraft > 0) {
+            body.insert(QStringLiteral("aircraft_id"), aircraft);
+        }
+    }
     _busy = true;
     _setState(State::Opening);
     const quint64 epoch = _epoch;
-    _transport->postJson(kLiveRoot, body, [this, epoch, flightRef](const HttpReply &r) {
+    _transport->postJson(kLiveRoot, body, [this, epoch, flightRef, aircraft](const HttpReply &r) {
         if (epoch != _epoch) {
             return;
         }
         _busy = false;
+        if (r.netOk && r.status == 400 && !flightRef.isEmpty() && r.error.contains(QStringLiteral("flight"), Qt::CaseInsensitive)) {
+            // Another station's flight (2.3.0), or a ref the server does not take.
+            _refusedRef = flightRef;
+        }
         if (!_handle(r, Call::Open)) {
             return;
         }
@@ -348,8 +415,11 @@ void LiveSession::_open()
         }
         _liveId = id;
         _serverRef = flightRef;
+        _serverAircraft = aircraft;
         _nextSeq = 0;
         _sentInitId = 0;
+        // A new stream starts its init back-off from the first step.
+        _initRetryIndex = 0;
         qCInfo(VideoRelayLog) << "live session opened" << id << "quality" << _quality;
         _setState(State::Live);
         _kick();
@@ -371,6 +441,7 @@ void LiveSession::_sendInit()
             return;
         }
         _sentInitId = initId;
+        _initRetryIndex = 0;
         _kick();
     }, kSendTimeoutMs);
 }
@@ -404,6 +475,7 @@ void LiveSession::_sendFragment()
             _behindSeconds = double(now - receiveNs) / 1e9;
         }
         ++_sentFragments;
+        _budgetRun = 0;
         if (_had400 && ++_okSince400 >= 10) {
             _had400 = false;
         }
@@ -443,6 +515,31 @@ void LiveSession::_sendPatch()
     }, kSendTimeoutMs);
 }
 
+void LiveSession::_sendAircraftPatch()
+{
+    const int id = _wantAircraft;
+    _busy = true;
+    const quint64 epoch = _epoch;
+    _transport->patchJson(_path(), QJsonObject{{QStringLiteral("aircraft_id"), id}},
+                          [this, epoch, id](const HttpReply &r) {
+        if (epoch != _epoch) {
+            return;
+        }
+        _busy = false;
+        if (r.netOk && r.status == 400) {
+            qCWarning(VideoRelayLog) << "PATCH aircraft_id refused:" << r.error.left(300);
+            _refusedAircraft = id;      // only a label: keep streaming
+            _kick();
+            return;
+        }
+        if (!_handle(r, Call::Patch)) {
+            return;
+        }
+        _serverAircraft = id;
+        _kick();
+    }, kSendTimeoutMs);
+}
+
 bool LiveSession::_handle(const HttpReply &r, Call call)
 {
     if (r.pinRefused) {
@@ -477,6 +574,50 @@ bool LiveSession::_handle(const HttpReply &r, Call call)
             return false;
         }
         break;
+    case 429: {
+        // G118: the code says which limit; without one, as any other answer.
+        const QString code = r.body.value(QStringLiteral("code")).toString();
+        if (code == QLatin1String("stream_cap") && call == Call::Open) {
+            _streamCapped = true;
+            _stopWith(streamCapText());
+            return false;
+        }
+        if (code == QLatin1String("start_rate") && call == Call::Open) {
+            _pause(r.retryAfter, _startRatePauseMs);
+            _startRateLimited = true;
+            emit statsChanged();
+            return false;
+        }
+        if (code == QLatin1String("memory_budget") && (call == Call::Fragment || call == Call::Init)) {
+            if (++_budgetRun == kMemoryFullAfter) {
+                qCWarning(VideoRelayLog) << "the Fleet Server's live memory is full";
+            }
+            if (call == Call::Init) {
+                // Try it again shortly, backing off; the queue waits (and trims).
+                int delay = _initRetryMs.isEmpty() ? 1000
+                    : _initRetryMs.at(std::min(_initRetryIndex, int(_initRetryMs.size()) - 1));
+                if (r.retryAfter > 0) {
+                    delay = std::min(r.retryAfter, 30) * 1000;
+                }
+                ++_initRetryIndex;
+                _busy = true;
+                _initTimer.start(delay);
+                emit statsChanged();
+                return false;
+            }
+            ++_budgetDrops;
+            ++_droppedFragments;
+            const qint64 now = relaySteadyNowNs();
+            if (_forcedKeyNs == 0 || now - _forcedKeyNs >= kForcedKeyGapNs) {
+                _forcedKeyNs = now;     // a full server is not helped by a keyframe a second
+                emit keyframeWanted();
+            }
+            emit statsChanged();
+            _kick();
+            return false;
+        }
+        break;
+    }
     case 415:
         _stopWith(h265Text());
         return false;
@@ -507,6 +648,7 @@ bool LiveSession::_handle(const HttpReply &r, Call call)
 void LiveSession::_newSession()
 {
     ++_epoch;
+    _initTimer.stop();
     if (_transport) {
         _transport->abortAll();
     }
@@ -521,9 +663,11 @@ void LiveSession::_newSession()
     _kick();
 }
 
-void LiveSession::_pause(int retryAfterSeconds)
+void LiveSession::_pause(int retryAfterSeconds, int fallbackMs)
 {
     ++_epoch;
+    _initTimer.stop();
+    _startRateLimited = false;
     if (_transport) {
         _transport->abortAll();
     }
@@ -535,6 +679,8 @@ void LiveSession::_pause(int retryAfterSeconds)
     int delayMs = 0;
     if (retryAfterSeconds > 0) {
         delayMs = std::min(retryAfterSeconds, 300) * 1000;
+    } else if (fallbackMs >= 0) {
+        delayMs = fallbackMs;
     } else if (!_backoffMs.isEmpty()) {
         delayMs = _backoffMs.at(std::min(_backoffIndex, int(_backoffMs.size()) - 1));
     }

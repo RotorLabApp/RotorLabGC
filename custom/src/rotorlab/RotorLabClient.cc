@@ -86,6 +86,21 @@ void RotorLabClient::getMissionPlan(int missionId, Handler done)
     get(QStringLiteral("/api/v1/missions/%1/plan").arg(missionId), std::move(done), 30000);
 }
 
+void RotorLabClient::getMissionGroups(Handler done)
+{
+    get(QStringLiteral("/api/v1/missions/groups"), std::move(done));
+}
+
+void RotorLabClient::getMissionGroup(int groupId, Handler done)
+{
+    get(QStringLiteral("/api/v1/missions/groups/%1").arg(groupId), std::move(done));
+}
+
+void RotorLabClient::getAuthorization(int authorisationId, Handler done)
+{
+    get(QStringLiteral("/api/v1/authorizations/%1").arg(authorisationId), std::move(done));
+}
+
 void RotorLabClient::getHealth(Handler done)
 {
     get(QStringLiteral("/api/v1/health"), std::move(done));

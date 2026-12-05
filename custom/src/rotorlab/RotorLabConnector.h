@@ -190,6 +190,13 @@ public:
     /// Exposed to QML as `DjiLogSync`.
     DjiLogSync *djiLogSync() const { return _dji; }
 
+    /// G117: the client and Device Key, for the mission group reads
+    /// (SwarmGroupPull). Reads only.
+    RotorLabClient *client() const { return _client; }
+    /// G117: counts each time the server address and key are applied to the
+    /// client, so a reader can tell its answers came on the same key.
+    int credentialGeneration() const { return _credentialGeneration; }
+
     /// G116: the RotorLab registry name of the aircraft connected as `sysid`,
     /// when the airframe resolver matches it confidently; else empty.
     QString resolvedAssetName(int sysid) const;
@@ -397,6 +404,8 @@ signals:
     /// PlanMasterController::loadFromFile() with this path - the C++ side never
     /// reaches into the plan itself.
     void missionPlanReady(const QString &filePath, const QString &missionName);
+    /// G117: the download of `missionId` failed, with the sentence shown.
+    void missionFailed(int missionId, const QString &why);
     void checklistsChanged();
     void sortieChanged();
     void logMessage(const QString &line);
@@ -425,6 +434,7 @@ private slots:
 
 private:
     friend class RotorLabSpoolTest;
+    friend class SwarmGroupPullTest;
 
     void _setState(State s);
     void _setStatus(const QString &text);
@@ -457,6 +467,7 @@ private:
     QString _makeActiveText(int sysid) const;
 
     RotorLabClient   *_client = nullptr;
+    int               _credentialGeneration = 0;
     class RotorLabRoster    *_roster = nullptr;
     class AirframeResolver  *_airframes = nullptr;
     class FlightSpool       *_spool = nullptr;

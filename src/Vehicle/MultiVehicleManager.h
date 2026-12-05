@@ -67,6 +67,9 @@ public:
     /// (SysidLinkGuard). Every command to it is held while this is true.
     bool sysidDuplicate(int sysid) const;
     QString sysidDuplicateText(int sysid) const;
+    /// G118: what this station knows of the aircraft on `sysid` (its links
+    /// and AUTOPILOT_VERSION hardware IDs), the key of a per-aircraft feed.
+    SysidLinkGuard::Identity sysidIdentity(int sysid) const { return _sysidGuard.identity(sysid); }
     /// G116: send one COMMAND_LONG to `sysid` on EVERY link that carries it
     /// (RTL, LAND and HOLD while two aircraft share it, so both get them).
     /// Returns the names of the links it went on.
@@ -126,6 +129,7 @@ private:
     /// QGC's MAVLink forwarding links: never used to send to an aircraft.
     static bool _isForwardingLink(const LinkInterface *link);
     friend class SwarmControlTest;   ///< the LinkInterface for each guarded link
+    friend class SwarmVideoTest;     ///< G118: the joystick hold a tile tap releases
     std::atomic<bool> _manualControlHeld{false};
     void _setManualControlHeld(bool held);
     void _updateDuplicate(int sysid);

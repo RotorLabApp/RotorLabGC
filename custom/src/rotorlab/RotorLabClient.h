@@ -58,6 +58,17 @@ public:
     /// through QJsonObject is how a field QGC does not model gets dropped.
     void getMissionPlan(int missionId, Handler done);
 
+    // --- mission groups and authorizations (RotorLab 3.32.0, G117): READS
+    //     only, on the same `flights` scope. A server without the routes
+    //     answers 404; one without the add-on, 402. ---
+
+    /// GET /api/v1/missions/groups: the organization's groups, newest change first.
+    void getMissionGroups(Handler done);
+    /// GET /api/v1/missions/groups/{id}: one group with its slots.
+    void getMissionGroup(int groupId, Handler done);
+    /// GET /api/v1/authorizations/{id}: the authorization a group names.
+    void getAuthorization(int authorisationId, Handler done);
+
     // --- the day's sorties and the crew each plans (RotorLab 3.5.4 and
     //     later; the connector gates the call on the server version) ---
 

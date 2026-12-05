@@ -1,4 +1,5 @@
 #include "FleetEnrollTest.h"
+#include "video/record/VideoUploader.h"
 
 #include "fleet/FleetConnector.h"
 #include "fleet/FleetStore.h"
@@ -556,4 +557,105 @@ void FleetEnrollTest::_joinClosesTakLink()
     }
     tak->clearFleetHandOff();
     tak->disconnectServer();
+}
+
+void FleetEnrollTest::_capabilitiesTurnVehicleOn()
+{
+    const VideoUploader::Environment env = VideoUploader::fleetEnvironment([]() { return true; });
+    QVERIFY(env.attachesByVehicle);
+    auto answer = [](const QByteArray &json) {
+        FleetStore::setServerCapabilities(FleetStore::capabilitiesIn(QJsonDocument::fromJson(json).object()));
+    };
+
+    // Nothing known yet: off
+    QVERIFY(!env.attachesByVehicle());
+
+    // Listed: on, and kept over a restart (read back from the settings)
+    answer(R"({"taken":1,"skipped":0,"refused":0,"last_seq":1,"capabilities":["video_vehicle"]})");
+    QVERIFY(env.attachesByVehicle());
+    QCOMPARE(FleetStore::serverCapabilities(), QStringList{QStringLiteral("video_vehicle")});
+
+    // Unknown names are ignored, never an order; the path stays off without its name
+    answer(R"({"capabilities":["video_mosaic","something_new",7,null]})");
+    QVERIFY(!env.attachesByVehicle());
+    QCOMPARE(FleetStore::serverCapabilities().size(), 2);
+    answer(R"({"capabilities":["something_new","video_vehicle"]})");
+    QVERIFY(env.attachesByVehicle());
+
+    // A later answer without it (a downgraded server) turns it off
+    answer(R"({"taken":1,"skipped":0,"refused":0,"last_seq":2})");
+    QVERIFY(!env.attachesByVehicle());
+    answer(R"({"capabilities":"video_vehicle"})");     // not a list: nothing
+    QVERIFY(!env.attachesByVehicle());
+
+    // A new enrollment starts from nothing
+    answer(R"({"capabilities":["video_vehicle"]})");
+    FleetStore::resetStationState();
+    QVERIFY(!env.attachesByVehicle());
+}
+
+void FleetEnrollTest::_reportAckMarksFlights()
+{
+    // G118 round 3 MUST-2, round 4: a flight exists on the server
+    // once its first armed sample is taken; "skipped" samples were dropped unread.
+    const QJsonArray batch = QJsonDocument::fromJson(
+        R"([{"flight_ref":"a","armed":true},{"vehicle":"x"},{"flight_ref":"a","armed":true},
+            {"flight_ref":"b","armed":true},{"flight_ref":"d","armed":false}])").array();
+    QCOMPARE(FleetConnector::flightRefsIn(batch, 4), (QStringList{QStringLiteral("a"), QStringLiteral("b")}));
+    QVERIFY(FleetConnector::flightRefsIn(batch, 0).isEmpty());
+    auto answer = [](int taken, int skipped, int refused) {
+        QJsonObject o;
+        o[QStringLiteral("taken")] = taken;
+        o[QStringLiteral("skipped")] = skipped;
+        o[QStringLiteral("refused")] = refused;
+        return o;
+    };
+
+    // Any skipped or refused sample: nothing is marked
+    QVERIFY(FleetConnector::reportedFlightRefs(answer(4, 1, 0), batch).isEmpty());
+    QVERIFY(FleetConnector::reportedFlightRefs(answer(4, 0, 1), batch).isEmpty());
+    // Fully taken: the refs with an armed sample, never "d" (disarmed samples only)
+    const QStringList marked = FleetConnector::reportedFlightRefs(answer(5, 0, 0), batch);
+    QCOMPARE(marked, (QStringList{QStringLiteral("a"), QStringLiteral("b")}));
+
+    QVERIFY(!FleetStore::flightRefReported(QStringLiteral("a")));
+    FleetStore::markFlightRefsReported(marked);
+    QVERIFY(FleetStore::flightRefReported(QStringLiteral("a")));
+    QVERIFY(!FleetStore::flightRefReported(QStringLiteral("d")));
+    // One armed sample for "d" in a fully taken batch marks it
+    const QJsonArray armedD = QJsonDocument::fromJson(R"([{"flight_ref":"d","armed":false},{"flight_ref":"d","armed":true}])").array();
+    FleetStore::markFlightRefsReported(FleetConnector::reportedFlightRefs(answer(2, 0, 0), armedD));
+    QVERIFY(FleetStore::flightRefReported(QStringLiteral("d")));
+
+    const VideoUploader::Environment env = VideoUploader::fleetEnvironment([]() { return true; });
+    QVERIFY(env.flightReported && env.flightReported(QStringLiteral("b")));
+    QVERIFY(!env.flightReported(QStringLiteral("c")));
+}
+
+void FleetEnrollTest::_enrollAnswerCapabilities()
+{
+#ifndef QGC_DAILY_BUILD
+    QSKIP("loopback http is a daily-build allowance");
+#else
+    WireServer srv(false);
+    QVERIFY(srv.listen());
+    srv.enrollStatus = 200;
+    srv.enrollReply = R"({"station_id":9,"token":"rlgs_cap","capabilities":["video_vehicle"]})";
+    FleetConnector conn;
+    conn.enroll(srv.url(), kCode, QStringLiteral("Truck 4 tablet"));
+    QTRY_VERIFY_WITH_TIMEOUT(conn.enrolled(), 15000);
+    QVERIFY(FleetStore::serverHasCapability(QStringLiteral("video_vehicle")));
+    conn.disconnectFromServer();
+
+    // An enrollment whose answer names none: off
+    WireServer old(false);
+    QVERIFY(old.listen());
+    old.enrollStatus = 200;
+    old.enrollReply = R"({"station_id":10,"token":"rlgs_old"})";
+    FleetConnector conn2;
+    conn2.enroll(old.url(), kCode, QStringLiteral("Truck 4 tablet"));
+    QTRY_VERIFY_WITH_TIMEOUT(conn2.enrolled(), 15000);
+    QVERIFY(!FleetStore::serverHasCapability(QStringLiteral("video_vehicle")));
+    conn2.disconnectFromServer();
+#endif
 }

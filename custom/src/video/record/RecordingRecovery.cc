@@ -76,6 +76,8 @@ QJsonObject RecordingRecovery::recoverPart(const QString &sidecarPath)
     QJsonObject recoveredLine;
     QJsonObject lastFragment;
     QSet<QString> refs;
+    QList<QJsonObject> marks;           ///< arm and disarm lines, judged once the header is known
+    QList<QJsonObject> attaches;        ///< vehicle_key and keep_without_ref changes while open
     qint64 samples = 0;
     qint64 duration = 0;
     QList<QJsonObject> fragments;
@@ -97,11 +99,12 @@ QJsonObject RecordingRecovery::recoverPart(const QString &sidecarPath)
             }
         } else if (type == QLatin1String("fragment")) {
             fragments.append(line);
-        } else if (type == QLatin1String("arm") || type == QLatin1String("disarm")) {
-            const QString ref = line.value(QStringLiteral("flight_ref")).toString();
-            if (!ref.isEmpty()) {
-                refs.insert(ref);
-            }
+        } else if (type == QLatin1String("arm") || type == QLatin1String("disarm")
+                   || type == QLatin1String("flight_ref")) {
+            // Round 3, MUST-3: a ref minted after the arm comes as a flight_ref mark
+            marks.append(line);
+        } else if (type == QLatin1String("attach")) {
+            attaches.append(line);      // round 4
         } else if (type == QLatin1String("end")) {
             endLine = line;
         } else if (type == QLatin1String("recovered")) {
@@ -110,6 +113,16 @@ QJsonObject RecordingRecovery::recoverPart(const QString &sidecarPath)
     }
     if (header.value(QStringLiteral("kind")).toString() != QLatin1String("video-timemap")) {
         return {};
+    }
+    // G118 (round 2, item 2): a part recorded while following one aircraft
+    // counts only that aircraft's marks; without the flag, every mark as before.
+    const bool onlyVehicle = header.value(QStringLiteral("only_vehicle_refs")).toBool();
+    const int headerSysid = header.value(QStringLiteral("sysid")).toInt();
+    for (const QJsonObject &m : std::as_const(marks)) {
+        const QString ref = m.value(QStringLiteral("flight_ref")).toString();
+        if (!ref.isEmpty() && (!onlyVehicle || m.value(QStringLiteral("sysid")).toInt() == headerSysid)) {
+            refs.insert(ref);
+        }
     }
     const QString videoName = header.value(QStringLiteral("video")).toString();
     if (videoName.isEmpty() || videoName.contains(QLatin1Char('/')) || videoName.contains(QLatin1Char('\\'))) {
@@ -155,6 +168,18 @@ QJsonObject RecordingRecovery::recoverPart(const QString &sidecarPath)
     entry[QStringLiteral("part")] = header.value(QStringLiteral("part")).toInt();
     entry[QStringLiteral("flight_ref")] = (refs.size() == 1) ? *refs.constBegin() : QString();
     entry[QStringLiteral("sysid")] = header.value(QStringLiteral("sysid")).toInt();
+    // The last vehicle_key in force, and keep_without_ref if it was ever set
+    // while the part was open (the writer's own rule).
+    QString vehicleKey = header.value(QStringLiteral("vehicle_key")).toString();
+    bool keep = header.value(QStringLiteral("keep_without_ref")).toBool();
+    for (const QJsonObject &a : std::as_const(attaches)) {
+        vehicleKey = a.value(QStringLiteral("vehicle_key")).toString();
+        keep = keep || a.value(QStringLiteral("keep_without_ref")).toBool();
+    }
+    if (!vehicleKey.isEmpty()) {
+        entry[QStringLiteral("vehicle_key")] = vehicleKey;
+    }
+    entry[QStringLiteral("keep_without_ref")] = keep;
     entry[QStringLiteral("base_url")] = header.value(QStringLiteral("fleet_server")).toString();
     entry[QStringLiteral("station_id")] = header.value(QStringLiteral("station_id")).toInt();
 

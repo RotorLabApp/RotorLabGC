@@ -49,6 +49,19 @@ public:
     static QString serverPin();
     static void    setServerPin(const QString &pin);
 
+    /// G118: what the enrolled server says it can do, from its latest enroll
+    /// or report answer ("capabilities", Server 2.2.0 on). Replaced on every
+    /// answer (a downgraded server turns a path off), kept over a restart.
+    /// A path is on only when its name is listed; unknown names are ignored
+    /// and a capability is never an order.
+    static QStringList serverCapabilities();
+    static void        setServerCapabilities(const QStringList &names);
+    static bool        serverHasCapability(const QString &name);
+    /// The capability names in one answer: strings only, none when absent.
+    static QStringList capabilitiesIn(const QJsonObject &answer);
+    /// The server attaches a recording by its `vehicle` (Server 2.2.0).
+    static constexpr const char *kCapabilityVideoVehicle = "video_vehicle";
+
     // --- caches that must survive a restart so a crew can work offline ---
     static QByteArray rosterJson();
     static void       setRosterJson(const QByteArray &json);

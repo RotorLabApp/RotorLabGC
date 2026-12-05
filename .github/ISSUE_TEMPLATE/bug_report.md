@@ -13,7 +13,7 @@ Please leave out keys, passwords, flight logs and anything personal.
 -->
 
 **GC version**
-For example 5.5.0.
+For example 5.6.0.
 
 **Platform**
 Windows 10 or 11, Android (device and Android version), or Linux (distribution and version).

@@ -38,4 +38,10 @@ private slots:
     /// does not.
     void _takRouteEdge();
     void _joinClosesTakLink();
+
+    /// G118: the server's "capabilities" from the enroll and report
+    /// answers turn the recording `vehicle` path on only when listed.
+    void _capabilitiesTurnVehicleOn();
+    void _enrollAnswerCapabilities();
+    void _reportAckMarksFlights();
 };

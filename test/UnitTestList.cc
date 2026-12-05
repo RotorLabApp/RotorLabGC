@@ -34,6 +34,9 @@
 #include "RotorLabSpoolTest.h"
 #include "RunGuardTest.h"
 #include "SwarmControlTest.h"
+#include "SwarmPlanningTest.h"
+#include "SwarmGroupPullTest.h"
+#include "SwarmVideoTest.h"
 #include "TakEnrollWireTest.h"
 #include "TakManagerTest.h"
 #include "TakMarkerTest.h"
@@ -58,6 +61,7 @@
 #include "LiveFragmenterTest.h"
 #include "LiveSessionTest.h"
 #include "RelayEncoderTest.h"
+#include "SwarmRelayTest.h"
 #endif
 #ifdef RL_PLAN3D
 #include "Plan3DGroundTest.h"
@@ -206,6 +210,9 @@ int runTests(bool stress, QStringView unitTestOptions)
     UT_REGISTER_TEST(RotorLabSpoolTest)
     UT_REGISTER_TEST(RunGuardTest)
     UT_REGISTER_TEST(SwarmControlTest)
+    UT_REGISTER_TEST(SwarmPlanningTest)
+    UT_REGISTER_TEST(SwarmGroupPullTest)
+    UT_REGISTER_TEST(SwarmVideoTest)
     UT_REGISTER_TEST(TakEnrollWireTest)
     UT_REGISTER_TEST(TakManagerTest)
     UT_REGISTER_TEST(TakMarkerTest)
@@ -226,6 +233,7 @@ int runTests(bool stress, QStringView unitTestOptions)
     UT_REGISTER_TEST(LiveFragmenterTest)
     UT_REGISTER_TEST(LiveSessionTest)
     UT_REGISTER_TEST(RelayEncoderTest)
+    UT_REGISTER_TEST(SwarmRelayTest)
 #endif
 #ifdef RL_PLAN3D
     UT_REGISTER_TEST(Plan3DGroundTest)

@@ -69,6 +69,7 @@ class SwarmControl : public QObject
     Q_PROPERTY(bool         manualControlHeld READ manualControlHeld NOTIFY manualControlHeldChanged)
 
     friend class SwarmControlTest;
+    friend class SwarmPlanningTest;
 
 public:
     explicit SwarmControl(QObject *parent = nullptr);
@@ -112,6 +113,44 @@ public:
     Q_INVOKABLE void        cancel(int token);
     Q_INVOKABLE void        dismissResults();
 
+    /// G117: a target set the caller chose (the Plan view's start control),
+    /// with the same rules as prepare(): stale and duplicate-identity
+    /// aircraft are left out and named, the set never grows, and _execute
+    /// looks each target up again by pointer. `excluded` lists what the caller
+    /// already left out ("ALPHA-3 (not uploaded)"). With `secondForGroup`, two
+    /// or more targets need the second confirmation, as group arm. `recheck`
+    /// runs per target at prepare and again straight before the send; a
+    /// non-empty answer leaves that aircraft out with that reason.
+    /// `plannedStart`: Start mission from a planning upload, which may arm a
+    /// disarmed aircraft on the ground (as QGC's start does), so the
+    /// confirmation shows each target's failsafe actions as the arm one does.
+    using Recheck = std::function<QString(int sysid, Vehicle *vehicle)>;
+    /// `targetLines` (by system ID) go in the confirmation for targets only
+    /// (the plan each aircraft flies).
+    ///
+    /// A planned start is refused for an aircraft in the air (flying, or armed
+    /// in its mission mode). For each target it runs in steps: set the current
+    /// mission item to the plan's first item (DO_SET_MISSION_CURRENT, or the
+    /// MISSION_SET_CURRENT message when the autopilot answers unsupported),
+    /// wait until the aircraft reports that item (kFirstItemWaitMs), check the
+    /// target again, and only then QGC's start. A refused, unanswered or
+    /// duplicate set, or no report of the first item, leaves the aircraft not
+    /// started, with the reason.
+    QVariantMap prepareTargets(Swarm::Verb verb, const QList<Vehicle *> &vehicles, const QStringList &excluded,
+                               bool secondForGroup, const Recheck &recheck, bool plannedStart,
+                               const QHash<int, QString> &targetLines = QHash<int, QString>());
+
+    /// Empty, or why a planned start does not go to `vehicle`: in the air.
+    static QString inAirRefusal(Vehicle *vehicle, const QString &name);
+    /// Empty, or why a planned start does not go to `vehicle`: its primary
+    /// link is high latency (answers take minutes there).
+    static QString highLatencyRefusal(Vehicle *vehicle, const QString &name);
+
+    /// The answer to a planned start's DO_SET_MISSION_CURRENT (internal:
+    /// called from the vehicle's command handler). `failureCode` is
+    /// Vehicle::MavCmdResultFailureCode_t.
+    void firstItemAnswered(int token, int sysid, int result, int failureCode);
+
     // ------------------------------------- single-vehicle guided actions (2)
 
     /// The target line for a guided action on one vehicle.
@@ -150,6 +189,12 @@ public:
     /// A non-active aircraft's "has landed" waits this long, so a disarm in
     /// flight that turned "flying" off first is not announced as a landing (M5).
     static constexpr int    kLandedHoldMs     = 1500;
+    /// How long a planned start waits for the aircraft to report its first item.
+    static constexpr int    kFirstItemWaitMs  = 3000;
+    /// The whole two-step start, from the confirmation: QGC's answer window
+    /// (DO_SET_MISSION_CURRENT is sent once, not retried: 3 s), the first
+    /// item wait, and one more answer time.
+    static constexpr qint64 kStartTotalCapMs  = 3000 + kFirstItemWaitMs + 3000;
 
 signals:
     void vehicleCountChanged();
@@ -182,6 +227,9 @@ private:
         qint64            createdMs = 0;
         bool              needsSecond = false;
         Swarm::ArmConsent consent;
+        Recheck           recheck;            ///< G117: the caller's own rule, per target
+        bool              plannedStart = false;
+        QHash<int, QString> targetLines;
     };
     struct Pending {
         int               token = 0;
@@ -191,6 +239,20 @@ private:
         qint64            sentMs = 0;
         Swarm::Outcome    outcome = Swarm::Outcome::Waiting;
         QString           detail;
+        /// A planned start still setting the first item: no answer or mode
+        /// change counts for the start yet.
+        bool              settingItem = false;
+        int               firstSeq = 0;
+        // G117 round 4: what the start must still find at its last check.
+        qint64            confirmMs = 0;
+        bool              armedAtConfirm = false;
+        QString           modeAtConfirm;
+        bool              firstItemSeen = false;      ///< MISSION_CURRENT with firstSeq after the request
+        QMetaObject::Connection currentWatch;
+        quintptr          requestId = 0;
+        /// A start ended by a newer command: kept, with its own token, in
+        /// the results shown; never matched by a later request.
+        bool              cancelled = false;
     };
     struct Watch {
         QPointer<Vehicle>              vehicle;
@@ -219,6 +281,22 @@ private:
     QString _planMessage(const Plan &plan, bool second) const;
     Plan *_livePlan(int token, QString &reason);
     QVariantMap _execute(Plan plan);
+    Pending *_pendingFor(int token, int sysid);
+    void _setFirstItem(int token, int sysid, Vehicle *vehicle);
+    void _waitFirstItem(int token, int sysid);
+    void _startAfterFirstItem(int token, int sysid);
+    void _endSettingItem(Pending &p, Swarm::Outcome outcome, const QString &detail);
+    /// Every check a planned start makes before it sends anything more to the
+    /// aircraft: empty, or why not (MUST-A).
+    QString _startCheck(Pending &p);
+    void _stopFirstItemWatch(Pending &p);
+    /// Starts still setting their first item end, named as cancelled by `by`;
+    /// returns them so they stay in the results shown.
+    QList<Pending> _cancelWaitingStarts(const QString &by);
+    /// Fill `plan` from `scoped` by the target rules, then register it.
+    QVariantMap _finishPrepare(Plan &plan, const QList<Vehicle *> &scoped);
+    /// _notApplicable, except a planned start, which may begin on the ground.
+    static QString _notApplicableFor(const Plan &plan, Vehicle *vehicle);
     void _setOutcome(int sysid, Swarm::Outcome outcome, const QString &detail, int mavCmd, bool fromAck);
     void _publishResults();
     void _refreshNames();
@@ -234,6 +312,12 @@ private:
     int                     _nextToken = 1;
     int                     _nextAlertId = 1;
     QHash<int, Plan>        _plans;
+    QHash<int, Plan>        _startPlans;      ///< planned starts still setting the first item
+    QHash<int, int>         _sysidGen;        ///< counts commands sent per system ID
+    QHash<int, int>         _lastToken;       ///< the last command's token per system ID
+    /// > 0 while QGC's startMission() runs: it waits for answers in a nested
+    /// event loop, and a confirm reached from there is refused.
+    int                     _startRunning = 0;
     QList<Pending>          _pending;
     int                     _resultsToken = 0;
     QString                 _resultsTitle;

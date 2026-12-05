@@ -261,6 +261,16 @@ Rectangle {
             }
         }
 
+        // G118: the per-aircraft video grid, when per-aircraft feeds are on.
+        QGCCheckBox {
+            visible:            SwarmVideo.gridAvailable
+            text:               qsTr("Video grid")
+            checked:            SwarmVideo.gridShown
+            activeFocusOnTab:   true
+            Accessible.name:    qsTr("Show the video grid, one tile per aircraft")
+            onClicked:          SwarmVideo.gridShown = !SwarmVideo.gridShown
+        }
+
         // The last group command's answer from each aircraft.
         ColumnLayout {
             Layout.fillWidth:   true

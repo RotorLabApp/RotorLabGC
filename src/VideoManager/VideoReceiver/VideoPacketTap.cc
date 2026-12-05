@@ -354,6 +354,7 @@ QList<std::shared_ptr<VideoPacketConsumer>> VideoPacketTap::_snapshot()
 
 void VideoPacketTap::publishPacket(VideoTapPacket packet)
 {
+    _lastGeneration.store(packet.generation, std::memory_order_relaxed);
     if (!hasConsumers()) {
         return;
     }
@@ -374,6 +375,7 @@ void VideoPacketTap::publishPacket(VideoTapPacket packet)
 
 void VideoPacketTap::publishEvent(const VideoTapEvent &event)
 {
+    _lastGeneration.store(event.generation, std::memory_order_relaxed);
     if (!hasConsumers()) {
         return;
     }

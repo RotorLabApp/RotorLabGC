@@ -23,6 +23,7 @@ constexpr auto kToken      = "token";           // DPAPI-sealed on Windows; plai
 constexpr auto kStationName = "stationName";
 constexpr auto kStationId  = "stationId";
 constexpr auto kServerPin  = "serverPin";       // lowercase hex SPKI SHA-256, or absent
+constexpr auto kCapabilities = "serverCapabilities";   // G118: the latest answer's list
 constexpr auto kRoster     = "roster";
 constexpr auto kTemplates  = "checklistTemplates";
 constexpr auto kReportQueue = "reportQueue";
@@ -166,6 +167,22 @@ void    FleetStore::setStationId(int id)                 { writeValue(kStationId
 QString FleetStore::serverPin()                          { return readValue(kServerPin).toString(); }
 void    FleetStore::setServerPin(const QString &pin)     { writeValue(kServerPin, pin); }
 
+QStringList FleetStore::serverCapabilities()                        { return readValue(kCapabilities).toStringList(); }
+void        FleetStore::setServerCapabilities(const QStringList &n) { writeValue(kCapabilities, n); }
+bool        FleetStore::serverHasCapability(const QString &name)    { return serverCapabilities().contains(name); }
+
+QStringList FleetStore::capabilitiesIn(const QJsonObject &answer)
+{
+    QStringList names;
+    const QJsonArray list = answer.value(QStringLiteral("capabilities")).toArray();
+    for (const QJsonValue &v : list) {
+        if (v.isString() && !v.toString().isEmpty()) {
+            names << v.toString();
+        }
+    }
+    return names;
+}
+
 bool    FleetStore::enrolled()                           { return !token().isEmpty(); }
 
 // ---------------------------------------------------------------- caches
@@ -270,12 +287,20 @@ bool FleetStore::flightRefReported(const QString &flightRef)
 
 void FleetStore::markFlightRefsReported(const QStringList &flightRefs)
 {
+    if (flightRefs.isEmpty()) {
+        return;                         // G118 round 4: nothing to write
+    }
     QJsonArray refs =
         QJsonDocument::fromJson(readValue(kReportedFlightRefs).toByteArray()).array();
+    bool added = false;
     for (const QString &ref : flightRefs) {
         if (!ref.isEmpty() && !refs.contains(QJsonValue(ref))) {
             refs.append(ref);
+            added = true;
         }
+    }
+    if (!added) {
+        return;
     }
     while (refs.size() > kMaxReportedFlightRefs) {
         refs.removeAt(0);
@@ -287,7 +312,7 @@ void FleetStore::resetStationState()
 {
     for (const char *key : {kRoster, kTemplates, kReportQueue, kSampleSequence,
                             kFlightStates, kFlightDetails, kReportedFlightRefs, kOutbox,
-                            kLogQueue}) {
+                            kLogQueue, kCapabilities}) {
         writeValue(key, {});
     }
     setLastAssetId(-1);

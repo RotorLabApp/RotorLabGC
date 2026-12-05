@@ -4,7 +4,7 @@
 
 ## Platforms
 
-RotorLab GC 5.5.0, like 5.4.0 and 5.3.0, is published for Windows 10 and 11 (x64), Android on arm64-v8a, and Linux x86_64 as an AppImage built on Ubuntu 22.04, which needs glibc 2.35 or later (Ubuntu 22.04 or later, or another distribution of that age). Its signed offline activation needs RotorLab 3.7.0 or later, and sending DJI flight logs (5.5.0) needs RotorLab 3.27.0 or later. The table below is for 5.1.1.
+RotorLab GC 5.6.0, like 5.5.0, 5.4.0 and 5.3.0, is published for Windows 10 and 11 (x64), Android on arm64-v8a, and Linux x86_64 as an AppImage built on Ubuntu 22.04, which needs glibc 2.35 or later (Ubuntu 22.04 or later, or another distribution of that age). Its signed offline activation needs RotorLab 3.7.0 or later, the DJI flight log preview (5.5.0) needs RotorLab 3.27.0 or later, pulling a mission group (5.6.0) needs RotorLab 3.32.0 or later, and a live stream and recordings per aircraft (5.6.0) need Server 2.2.0 or later. The table below is for 5.1.1.
 
 | Platform | RotorLab GC 5.1.1 |
 |---|---|

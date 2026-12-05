@@ -78,6 +78,14 @@ QString RecordingWriter::stopText(int reason)
     }
 }
 
+QString RecordingWriter::partBase(const QString &station, const QString &camera, const QString &tag, const QString &stamp)
+{
+    if (tag.trimmed().isEmpty()) {
+        return QStringLiteral("%1-%2-%3").arg(safeName(station), safeName(camera), stamp);
+    }
+    return QStringLiteral("%1-%2-%3-%4").arg(safeName(station), safeName(camera), safeName(tag.trimmed()), stamp);
+}
+
 QString RecordingWriter::safeName(const QString &text)
 {
     QString out;
@@ -129,6 +137,35 @@ void RecordingWriter::setVehicle(int sysid, const QString &name, const QString &
     }
 }
 
+void RecordingWriter::setAttach(const QString &vehicleKey, bool keepWithoutRef)
+{
+    const bool changed = (vehicleKey != _vehicleKey) || (keepWithoutRef != _keepWithoutRef);
+    _vehicleKey = vehicleKey;
+    _keepWithoutRef = keepWithoutRef;
+    _partKeep = _partKeep || keepWithoutRef;    // sticky for the open part
+    if (changed && partOpen()) {
+        QJsonObject line;
+        line[QStringLiteral("type")] = QStringLiteral("attach");
+        line[QStringLiteral("vehicle_key")] = vehicleKey;
+        line[QStringLiteral("keep_without_ref")] = keepWithoutRef;
+        if (!_timeMap.writeLine(line)) {
+            _writeFailed = true;
+        }
+    }
+}
+
+void RecordingWriter::cutPart(bool gate, quint64 generation)
+{
+    if (gate && generation > 0) {
+        // One gate covers every older generation still to come
+        _gateGeneration = _gateOn ? qMax(_gateGeneration, generation) : generation;
+        _gateOn = true;
+    }
+    if (partOpen()) {
+        _closePart(StopNone);
+    }
+}
+
 void RecordingWriter::mark(const QString &type, int sysid, const QString &flightRef)
 {
     QJsonObject line;
@@ -142,7 +179,7 @@ void RecordingWriter::mark(const QString &type, int sysid, const QString &flight
     line[QStringLiteral("at")] = isoUtc(now, true);
     line[QStringLiteral("steady_ns")] = VehicleClock::steadyNowNs();
     if (partOpen()) {
-        if (!flightRef.isEmpty()) {
+        if (!flightRef.isEmpty() && (!_onlyVehicleRefs || sysid == _sysid)) {
             _partRefs.insert(flightRef);
         }
         if (!_timeMap.writeLine(line)) {
@@ -261,6 +298,13 @@ void RecordingWriter::_onEvent(const VideoTapEvent &event)
 
 void RecordingWriter::_onPacket(const VideoTapPacket &p)
 {
+    _lastGeneration = p.generation;
+    if (_gateOn) {
+        if (p.generation <= _gateGeneration && !partOpen()) {
+            return;                     // the stream before the source change (or older)
+        }
+        _gateOn = false;
+    }
     if (!_wanted || _halted) {
         return;
     }
@@ -410,8 +454,7 @@ bool RecordingWriter::_openPart(const VideoTapPacket &first)
     }
 
     QDir dir(_config.folder);
-    const QString base = QStringLiteral("%1-%2-%3")
-        .arg(safeName(_config.station), safeName(_config.camera), stampUtc(_sessionStartUtcMs));
+    const QString base = partBase(_config.station, _config.camera, _fileTag, stampUtc(_sessionStartUtcMs));
     QString name;
     QString sidecar;
     do {
@@ -441,6 +484,7 @@ bool RecordingWriter::_openPart(const VideoTapPacket &first)
     _fileHash.reset();
     _partBytes = 0;
     _partGeneration = first.generation;
+    _partKeep = _keepWithoutRef;        // from the attach in force at open
     _partCodec = first.codec;
     _partStartUtcMs = first.receiveUtcMs > 0 ? first.receiveUtcMs : QDateTime::currentMSecsSinceEpoch();
     _lastSyncNs = first.receiveSteadyNs;
@@ -497,6 +541,15 @@ bool RecordingWriter::_openPart(const VideoTapPacket &first)
     if (!_vehicleName.isEmpty()) {
         header[QStringLiteral("vehicle")] = _vehicleName;
     }
+    if (_onlyVehicleRefs) {
+        header[QStringLiteral("only_vehicle_refs")] = true;     // G118: recovery counts only this aircraft's refs
+    }
+    if (!_vehicleKey.isEmpty()) {
+        header[QStringLiteral("vehicle_key")] = _vehicleKey;
+    }
+    if (_keepWithoutRef) {
+        header[QStringLiteral("keep_without_ref")] = true;
+    }
     header[QStringLiteral("started_at")] = isoUtc(_partStartUtcMs, true);
     header[QStringLiteral("started_utc_ms")] = _partStartUtcMs;
     header[QStringLiteral("init_sha256")] = QString::fromLatin1(_initSha);
@@ -518,7 +571,8 @@ void RecordingWriter::_writeMarks()
 {
     for (const QJsonObject &line : std::as_const(_pendingMarks)) {
         const QString ref = line.value(QStringLiteral("flight_ref")).toString();
-        if (!ref.isEmpty()) {
+        const bool ours = !_onlyVehicleRefs || line.value(QStringLiteral("sysid")).toInt() == _sysid;
+        if (!ref.isEmpty() && ours) {
             _partRefs.insert(ref);
         }
         if (!_timeMap.writeLine(line)) {
@@ -694,6 +748,10 @@ void RecordingWriter::_closePart(int reason)
     entry[QStringLiteral("part")] = _partNo;
     entry[QStringLiteral("flight_ref")] = flightRef;
     entry[QStringLiteral("sysid")] = _sysid;
+    if (!_vehicleKey.isEmpty()) {
+        entry[QStringLiteral("vehicle_key")] = _vehicleKey;
+    }
+    entry[QStringLiteral("keep_without_ref")] = _partKeep;
     entry[QStringLiteral("base_url")] = _config.baseUrl;
     entry[QStringLiteral("station_id")] = _config.stationId;
     entry[QStringLiteral("recovered")] = false;

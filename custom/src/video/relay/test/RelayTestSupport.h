@@ -604,6 +604,11 @@ private:
                 out.body = "{\"ok\":true}";
             }
             out.delayMs = fragDelayMs;
+        } else if (r.method == "PATCH" && tail.isEmpty()
+                   && QJsonDocument::fromJson(r.body).object().contains(QStringLiteral("aircraft_id"))) {
+            // G118 (2.2.0): the roster id is added or corrected the same way.
+            out.status = 200;
+            out.body = "{\"ok\":true}";
         } else if (r.method == "PATCH" && tail.isEmpty()) {
             // Name the flight on the same stream; "" once it has landed.
             const QJsonValue v = QJsonDocument::fromJson(r.body).object().value(QStringLiteral("flight_ref"));

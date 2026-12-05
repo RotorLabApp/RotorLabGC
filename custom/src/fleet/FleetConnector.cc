@@ -137,6 +137,33 @@ void FleetConnector::_takHandOff()
 
 FleetConnector::~FleetConnector() = default;
 
+QStringList FleetConnector::reportedFlightRefs(const QJsonObject &answer, const QJsonArray &batch)
+{
+    const int taken = answer.value(QStringLiteral("taken")).toInt(-1);
+    const int skipped = answer.value(QStringLiteral("skipped")).toInt(-1);
+    const int refused = answer.value(QStringLiteral("refused")).toInt(-1);
+    if (taken <= 0 || skipped != 0 || refused != 0 || taken != batch.size()) {
+        return {};
+    }
+    return flightRefsIn(batch, taken);
+}
+
+QStringList FleetConnector::flightRefsIn(const QJsonArray &samples, int count)
+{
+    QStringList refs;
+    for (int i = 0; i < samples.size() && i < count; ++i) {
+        const QJsonObject sample = samples.at(i).toObject();
+        if (!sample.value(QStringLiteral("armed")).toBool()) {
+            continue;                   // disarmed samples alone open no flight
+        }
+        const QString ref = sample.value(QStringLiteral("flight_ref")).toString();
+        if (!ref.isEmpty() && !refs.contains(ref)) {
+            refs << ref;
+        }
+    }
+    return refs;
+}
+
 FleetConnector *FleetConnector::instance()
 {
     return _fleetConnectorInstance();
@@ -521,6 +548,8 @@ void FleetConnector::enroll(const QString &address, const QString &code,
         FleetStore::setToken(token);
         FleetStore::setStationName(name.trimmed().left(80));
         FleetStore::setStationId(stationId);
+        // G118: what this server can do, from its enroll answer
+        FleetStore::setServerCapabilities(FleetStore::capabilitiesIn(r.body));
         _client->setToken(token);
 
         _log(QStringLiteral("enrolled as station %1").arg(stationId));
@@ -961,6 +990,18 @@ void FleetConnector::_telemetryTick()
         if (acknowledged > 0) {
             FleetStore::acknowledgeReportSamples(acknowledged);
         }
+        // G118: every report answer replaces the list (an upgrade turns a path
+        // on, a downgrade off; a station enrolled earlier learns it here).
+        // Written only when it changed.
+        const QStringList capabilities = FleetStore::capabilitiesIn(r.body);
+        if (capabilities != FleetStore::serverCapabilities()) {
+            FleetStore::setServerCapabilities(capabilities);
+        }
+        // G118 round 3 MUST-2, round 4: a flight exists on the
+        // server once its first armed sample is taken. "Skipped" samples were
+        // dropped unread, so only a batch with none refused or skipped proves
+        // its samples were stored.
+        FleetStore::markFlightRefsReported(FleetConnector::reportedFlightRefs(r.body, batch));
         if (refused > 0) {
             _log(QStringLiteral("the Fleet Server refused %1 telemetry sample(s)").arg(refused));
         }

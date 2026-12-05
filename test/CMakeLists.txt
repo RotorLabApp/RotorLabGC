@@ -53,6 +53,12 @@ if(QGC_CUSTOM_BUILD)
         Custom/RunGuardTest.h
         Custom/SwarmControlTest.cc
         Custom/SwarmControlTest.h
+        Custom/SwarmGroupPullTest.cc
+        Custom/SwarmGroupPullTest.h
+        Custom/SwarmPlanningTest.cc
+        Custom/SwarmPlanningTest.h
+        Custom/SwarmVideoTest.cc
+        Custom/SwarmVideoTest.h
         Custom/TakEnrollWireTest.cc
         Custom/TakEnrollWireTest.h
         Custom/TakManagerTest.cc
@@ -96,7 +102,8 @@ if(QGC_CUSTOM_BUILD)
             ${_g109}/EncoderProbeTest.cc ${_g109}/EncoderProbeTest.h
             ${_g109}/LiveFragmenterTest.cc ${_g109}/LiveFragmenterTest.h
             ${_g109}/LiveSessionTest.cc ${_g109}/LiveSessionTest.h
-            ${_g109}/RelayEncoderTest.cc ${_g109}/RelayEncoderTest.h)
+            ${_g109}/RelayEncoderTest.cc ${_g109}/RelayEncoderTest.h
+            Custom/SwarmRelayTest.cc Custom/SwarmRelayTest.h)
         target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE ${_g109})
     endif()
 endif()
@@ -172,6 +179,7 @@ if(QGC_CUSTOM_BUILD AND QGC_FFMPEG_VIDEOSTREAMING_BUILT AND EXISTS ${CMAKE_SOURC
     add_qgc_test(LiveFragmenterTest)
     add_qgc_test(LiveSessionTest)
     add_qgc_test(RelayEncoderTest)
+    add_qgc_test(SwarmRelayTest)
 endif()
 if(QGC_CUSTOM_BUILD AND RL_PLAN3D)
     add_qgc_test(Plan3DGroundTest)

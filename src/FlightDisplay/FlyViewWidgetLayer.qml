@@ -124,6 +124,27 @@ Item {
         onClicked:          SwarmControl.confirmActiveVehicle()
     }
 
+    // RotorLab GC (G118): the video grid, one tile per aircraft, below the
+    // strip. Loaded only while the operator shows it, per-aircraft feeds are
+    // on and two or more aircraft are connected; otherwise nothing loads.
+    Loader {
+        id:                         swarmVideoGridLoader
+        anchors.top:                joystickHeldButton.visible ? joystickHeldButton.bottom : vehicleStripLoader.bottom
+        anchors.topMargin:          _layoutMargin
+        anchors.horizontalCenter:   parent.horizontalCenter
+        active:                     SwarmVideo.gridShown && SwarmVideo.gridAvailable && !QGroundControl.videoManager.fullScreen
+        source:                     "qrc:/custom/swarm/SwarmVideoGrid.qml"
+        onLoaded: {
+            item.maximumWidth = Qt.binding(function() {
+                return Math.max(ScreenTools.defaultFontPixelWidth * 32,
+                                _root.width - (topRightPanel.visible ? topRightPanel.width : topRightColumnLayout.width) * 2 - _layoutMargin * 4)
+            })
+            item.maximumHeight = Qt.binding(function() {
+                return Math.max(ScreenTools.defaultFontPixelHeight * 10, _root.height / 2)
+            })
+        }
+    }
+
     FlyViewTopRightColumnLayout {
         id:                 topRightColumnLayout
         anchors.margins:    _layoutMargin

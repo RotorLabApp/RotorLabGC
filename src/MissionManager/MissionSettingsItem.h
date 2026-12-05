@@ -56,6 +56,9 @@ public:
     // Called to set the initial home position specified by user. Vehicle will no longer affect home position.
     void setInitialHomePositionFromUser(const QGeoCoordinate& coordinate);
 
+    /// RotorLab GC G119: true while the planned home follows the connected vehicle's home position
+    bool plannedHomePositionFromVehicle(void) const { return _plannedHomePositionFromVehicle; }
+
     // Overrides from ComplexMissionItem
     QString patternName         (void) const final { return QString(); }
     double  complexDistance     (void) const final;

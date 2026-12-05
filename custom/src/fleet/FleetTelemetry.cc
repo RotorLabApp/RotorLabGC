@@ -122,13 +122,49 @@ void FleetTelemetry::_watch(Vehicle *vehicle)
     });
 }
 
+QString FleetTelemetry::cleanVehicle(const QString &name)
+{
+    QString out;
+    int kept = 0;
+    const QList<uint> points = name.toUcs4();
+    for (const uint point : points) {
+        const char32_t c = static_cast<char32_t>(point);
+        switch (QChar::category(c)) {
+        case QChar::Other_Control:
+        case QChar::Other_Format:
+        case QChar::Other_Surrogate:
+        case QChar::Other_PrivateUse:
+        case QChar::Other_NotAssigned:
+            continue;
+        default:
+            break;
+        }
+        out += QString::fromUcs4(&c, 1);
+        if (++kept == 80) {             // the server counts characters, not UTF-16 units
+            break;
+        }
+    }
+    return out;
+}
+
 QString FleetTelemetry::_vehicleName(int sysid)
 {
     // G116: the same name as the strip, the confirmations, the alerts and TAK.
+    QString name;
     if (TakManager *tak = TakManager::instance()) {
-        return tak->vehicleName(sysid);
+        name = cleanVehicle(tak->vehicleName(sysid));
     }
-    return QStringLiteral("Vehicle %1").arg(sysid);
+    return name.isEmpty() ? QStringLiteral("Vehicle %1").arg(sysid) : name;
+}
+
+QString FleetTelemetry::reportedVehicle(int sysid)
+{
+    // The same choice as buildReport: a flight keeps the name it armed under.
+    const QJsonObject state = FleetStore::flightState(sysid);
+    // The armed-under name only while that flight is active
+    const bool inFlight = state.value(QStringLiteral("active")).toBool();
+    const QString held = inFlight ? cleanVehicle(state.value(QStringLiteral("vehicle")).toString()) : QString();
+    return held.isEmpty() ? _vehicleName(sysid) : held;
 }
 
 QString FleetTelemetry::flightRefForChecklist(const QString &kind, int sysid,
@@ -199,9 +235,8 @@ QJsonObject FleetTelemetry::buildReport(const QJsonObject &runContext, int maxSa
         QJsonObject sample;
         sample.insert(QStringLiteral("at"), now.toString(Qt::ISODateWithMs));
         // A flight keeps the name it armed under; otherwise the current one (G116).
-        sample.insert(QStringLiteral("vehicle"),
-                      ((armed || ended) ? state.value(QStringLiteral("vehicle")).toString(_vehicleName(sysid))
-                                        : _vehicleName(sysid)).left(80));
+        const QString held = (armed || ended) ? cleanVehicle(state.value(QStringLiteral("vehicle")).toString()) : QString();
+        sample.insert(QStringLiteral("vehicle"), held.isEmpty() ? _vehicleName(sysid) : held);
         sample.insert(QStringLiteral("armed"), armed);
         if (!ref.isEmpty() && (armed || ended)) {
             sample.insert(QStringLiteral("flight_ref"), ref);

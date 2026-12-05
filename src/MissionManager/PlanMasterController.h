@@ -10,6 +10,7 @@
 #pragma once
 
 #include <QtCore/QObject>
+#include <QtCore/QJsonObject>
 #include <QtCore/QLoggingCategory>
 
 #include "MissionController.h"
@@ -78,6 +79,10 @@ public:
     Q_INVOKABLE void loadFromVehicle(void);
     Q_INVOKABLE void sendToVehicle(void);
     Q_INVOKABLE void loadFromFile(const QString& filename);
+    /// RotorLab GC (G117): load a native plan object, as loadFromFile() does
+    /// for a .plan file, without a file and without an app message. False
+    /// with the reason when the plan cannot be loaded.
+    bool loadFromJson(const QJsonObject& json, QString& errorString);
     Q_INVOKABLE void saveToCurrent();
     Q_INVOKABLE void saveToFile(const QString& filename);
     Q_INVOKABLE void saveToKml(const QString& filename);

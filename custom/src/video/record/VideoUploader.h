@@ -88,7 +88,19 @@ public:
         std::function<int()>     stationId;     ///< the enrolled station now
         std::function<QString()> token;         ///< read at the start of each upload
         std::function<QString()> pin;           ///< the enrollment's server key pin
+        /// G118: the server attaches a recording by its `vehicle` (Server
+        /// 2.2.0 contract). Unset or false: an older server.
+        std::function<bool()>    attachesByVehicle;
+        /// G118 round 3: a report this station sent naming that flight was
+        /// taken by the server. Unset: treated as taken.
+        std::function<bool(const QString &)> flightReported;
     };
+
+    /// G118 (round 2, item 5): the recordings-list text for a part kept here.
+    static QString keptNoFlightText();
+    /// True when `e` (recorded following one of two or more aircraft, with no
+    /// flight ref) must stay here because the server cannot attach it by vehicle.
+    static bool keepHere(const QJsonObject &e, bool serverAttachesByVehicle);
 
     static constexpr qint64 kChunkBytes = 8LL * 1024 * 1024;
     static constexpr int kMaxAttempts = 20;

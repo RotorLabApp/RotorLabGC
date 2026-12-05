@@ -15,6 +15,9 @@
 #include "AudioOutput.h"
 #include "LinkConfiguration.h"
 #include "LinkInterface.h"
+#include "MAVLinkProtocol.h"
+#include "MissionManager.h"
+#include "FirmwarePlugin.h"
 #include "Fact.h"
 #include "FactGroup.h"
 #include "MultiVehicleManager.h"
@@ -67,6 +70,37 @@ bool commandMatches(Swarm::Verb verb, int cmd)
         return cmd == MAV_CMD_MISSION_START || cmd == MAV_CMD_DO_SET_MODE;
     }
     return false;
+}
+
+/// What a planned start's DO_SET_MISSION_CURRENT is waiting on. Kept by id,
+/// not allocated per request: the handler is given only the id, so nothing
+/// is left to free when an answer never comes, and a late answer for an
+/// entry already removed finds nothing.
+struct FirstItemRequest {
+    QPointer<SwarmControl> control;
+    int                    token = 0;
+    int                    sysid = 0;
+};
+
+QHash<quintptr, FirstItemRequest> &firstItemRequests()
+{
+    static QHash<quintptr, FirstItemRequest> requests;
+    return requests;
+}
+
+quintptr nextFirstItemRequestId()
+{
+    static quintptr next = 1;
+    return next++;
+}
+
+void firstItemAck(void *data, int /*compId*/, const mavlink_command_ack_t &ack, Vehicle::MavCmdResultFailureCode_t failureCode)
+{
+    const quintptr id = reinterpret_cast<quintptr>(data);
+    const FirstItemRequest request = firstItemRequests().take(id);
+    if (request.control) {
+        request.control->firstItemAnswered(request.token, request.sysid, int(ack.result), int(failureCode));
+    }
 }
 
 } // namespace
@@ -480,6 +514,87 @@ QVariantMap SwarmControl::prepare(const QString &verbName, const QString &scopeN
     plan.verb = verb;
     plan.scope = scope;
     plan.createdMs = nowMs();
+    return _finishPrepare(plan, scoped);
+}
+
+QVariantMap SwarmControl::prepareTargets(Swarm::Verb verb, const QList<Vehicle *> &vehicles, const QStringList &excluded,
+                                         bool secondForGroup, const Recheck &recheck, bool plannedStart,
+                                         const QHash<int, QString> &targetLines)
+{
+    // Only vehicles still connected, each once.
+    QList<Vehicle *> scoped;
+    const QList<Vehicle *> connected = _connectedVehicles();
+    QStringList left = excluded;
+    for (Vehicle *v : vehicles) {
+        if (!v || scoped.contains(v)) {
+            continue;
+        }
+        if (!connected.contains(v)) {
+            left << tr("%1 (%2)").arg(vehicleName(v->id()), tr("disconnected"));
+            continue;
+        }
+        scoped << v;
+    }
+    Plan plan;
+    plan.token = _nextToken++;
+    plan.verb = verb;
+    plan.scope = Swarm::Scope::Selected;
+    plan.createdMs = nowMs();
+    plan.excluded = left;
+    plan.recheck = recheck;
+    plan.plannedStart = plannedStart && verb == Swarm::Verb::StartMission;
+    plan.targetLines = targetLines;
+    QVariantMap out = _finishPrepare(plan, scoped);
+    if (out.value(QStringLiteral("ok")).toBool() && secondForGroup && !out.value(QStringLiteral("needsSecond")).toBool()
+        && out.value(QStringLiteral("count")).toInt() >= 2) {
+        auto it = _plans.find(out.value(QStringLiteral("token")).toInt());
+        if (it != _plans.end()) {
+            it->needsSecond = true;
+            out[QStringLiteral("needsSecond")] = true;
+            out[QStringLiteral("message")] = _planMessage(*it, false);
+        }
+    }
+    return out;
+}
+
+QString SwarmControl::inAirRefusal(Vehicle *v, const QString &name)
+{
+    // A planned start sets the first item: never for an aircraft already
+    // flying its plan or another (G117 round 3). No resume-in-flight path.
+    if (v && (v->flying() || (v->armed() && !v->flightMode().isEmpty() && v->flightMode() == v->missionFlightMode()))) {
+        return name.isEmpty() ? tr("in the air; resume it from the Fly view")
+                              : tr("%1 is in the air; resume it from the Fly view").arg(name);
+    }
+    return QString();
+}
+
+QString SwarmControl::highLatencyRefusal(Vehicle *v, const QString &name)
+{
+    const SharedLinkInterfacePtr link = (v && v->vehicleLinkManager()) ? v->vehicleLinkManager()->primaryLink().lock()
+                                                                        : SharedLinkInterfacePtr();
+    if (link && link->linkConfiguration() && link->linkConfiguration()->isHighLatency()) {
+        return name.isEmpty() ? tr("on a high latency link; start it from the Fly view")
+                              : tr("%1 is on a high latency link; start it from the Fly view").arg(name);
+    }
+    return QString();
+}
+
+QString SwarmControl::_notApplicableFor(const Plan &plan, Vehicle *v)
+{
+    if (plan.plannedStart) {
+        // QGC's start arms an aircraft on the ground, so a planned start
+        // applies armed or not, but never in the air or on a high latency link.
+        const QString air = inAirRefusal(v, QString());
+        return air.isEmpty() ? highLatencyRefusal(v, QString()) : air;
+    }
+    return _notApplicable(plan.verb, v);
+}
+
+QVariantMap SwarmControl::_finishPrepare(Plan &plan, const QList<Vehicle *> &scoped)
+{
+    QVariantMap out;
+    out[QStringLiteral("ok")] = false;
+    const Swarm::Verb verb = plan.verb;
     for (Vehicle *v : scoped) {
         const QString name = vehicleName(v->id());
         QString why;
@@ -490,10 +605,13 @@ QVariantMap SwarmControl::prepare(const QString &verbName, const QString &scopeN
         // On a shared system ID the merged telemetry says little about either
         // aircraft: RTL, LAND and HOLD go to both whatever it says (R1).
         if (why.isEmpty() && !duplicated) {
-            why = _notApplicable(verb, v);
+            why = _notApplicableFor(plan, v);
         }
         if (why.isEmpty() && _isStale(v)) {
             why = tr("link lost");
+        }
+        if (why.isEmpty() && plan.recheck) {
+            why = plan.recheck(v->id(), v);
         }
         if (!why.isEmpty()) {
             plan.excluded << tr("%1 (%2)").arg(name, why);
@@ -564,7 +682,23 @@ QString SwarmControl::_planMessage(const Plan &plan, bool second) const
             }
         }
     }
-    if (plan.verb == Swarm::Verb::Arm) {
+    for (const Target &t : plan.targets) {
+        const QString line = plan.targetLines.value(t.sysid);
+        if (!line.isEmpty()) {
+            lines << line;
+        }
+    }
+    if (plan.plannedStart) {
+        lines << tr("Each plan starts from its first item.");
+        lines << tr("Another Swarm command cancels starts still waiting for their first item.");
+        // QGC's start arms an aircraft on the ground: say so by name.
+        for (const Target &t : plan.targets) {
+            if (t.vehicle && !t.vehicle->armed()) {
+                lines << tr("Arms %1 if it is on the ground.").arg(t.name);
+            }
+        }
+    }
+    if (plan.verb == Swarm::Verb::Arm || plan.plannedStart) {
         for (const Target &t : plan.targets) {
             lines << Swarm::failsafeLine(t.name, _failsafeReadings(t.vehicle.data()));
         }
@@ -596,6 +730,15 @@ QVariantMap SwarmControl::confirm(int token)
 {
     QVariantMap out;
     QString reason;
+    // A confirm that reaches here from inside QGC's start (a slider accepted
+    // by its animation, not a user-input event) is refused, and the
+    // confirmation stays open: the start could otherwise undo it (re-arm after
+    // a Disarm, mission mode again after a Hold).
+    if (_startRunning > 0) {
+        out[QStringLiteral("ok")] = false;
+        out[QStringLiteral("reason")] = tr("A start is still running; confirm again.");
+        return out;
+    }
     Plan *plan = _livePlan(token, reason);
     if (!plan) {
         out[QStringLiteral("ok")] = false;
@@ -624,6 +767,11 @@ QVariantMap SwarmControl::confirmSecond(int token)
 {
     QVariantMap out;
     QString reason;
+    if (_startRunning > 0) {
+        out[QStringLiteral("ok")] = false;
+        out[QStringLiteral("reason")] = tr("A start is still running; confirm again.");
+        return out;
+    }
     Plan *plan = _livePlan(token, reason);
     if (!plan) {
         out[QStringLiteral("ok")] = false;
@@ -655,8 +803,22 @@ QVariantMap SwarmControl::_execute(Plan plan)
         names << t.name;
     }
     _resultsLine = Swarm::targetLine(_resultsTitle, names, 0, 0);
-    // Answers still due for an earlier command are no longer shown.
+    // Answers still due for an earlier command are no longer shown, except
+    // starts still setting their first item: they end, named as cancelled.
+    const QList<Pending> cancelled = _cancelWaitingStarts(Swarm::verbTitle(plan.verb));
     _pending.clear();
+    _startPlans.clear();
+    // Kept with their own token, so a later request for the same aircraft
+    // never matches one of them.
+    _pending << cancelled;
+    if (plan.plannedStart) {
+        _startPlans.insert(plan.token, plan);
+    }
+    // A newer command for each target: a start still running sees it.
+    for (const Target &t : plan.targets) {
+        _sysidGen[t.sysid] = _sysidGen.value(t.sysid) + 1;
+        _lastToken[t.sysid] = plan.token;
+    }
 
     MultiVehicleManager *const mvm = MultiVehicleManager::instance();
     int sent = 0;
@@ -697,7 +859,11 @@ QVariantMap SwarmControl::_execute(Plan plan)
             _pending << p;
             continue;
         }
-        const QString why = _notApplicable(plan.verb, current);
+        QString why = _notApplicableFor(plan, current);
+        // G117: the caller's own rule, straight before the send.
+        if (why.isEmpty() && plan.recheck) {
+            why = plan.recheck(t.sysid, current);
+        }
         if (!why.isEmpty()) {
             p.outcome = Swarm::Outcome::NotSent;
             p.detail = why;
@@ -707,7 +873,22 @@ QVariantMap SwarmControl::_execute(Plan plan)
 
         p.vehicle = current;
         p.outcome = Swarm::Outcome::Waiting;
-        const bool alreadyThere = _inTargetState(plan.verb, current);
+        if (plan.plannedStart) {
+            // Step 1 of a planned start: the first item. The start itself
+            // goes only once the aircraft reports it (_startAfterFirstItem).
+            p.settingItem = true;
+            p.firstSeq = (current->firmwarePlugin() && current->firmwarePlugin()->sendHomePositionToVehicle()) ? 1 : 0;
+            p.confirmMs = nowMs();
+            p.armedAtConfirm = current->armed();
+            p.modeAtConfirm = current->flightMode();
+            _pending << p;
+            _setFirstItem(plan.token, t.sysid, current);
+            ++sent;
+            continue;
+        }
+        // A planned start on a disarmed aircraft is not there yet, whatever its mode.
+        const bool alreadyThere = _inTargetState(plan.verb, current)
+                                  && (!plan.plannedStart || current->armed());
         // Listed before it is sent: QGC's PX4 mode change waits for the answer
         // while it processes events, and an answer must find its entry.
         _pending << p;
@@ -732,7 +913,9 @@ QVariantMap SwarmControl::_execute(Plan plan)
             r = Guided::dispatch(current, Guided::Verb::Disarm, NAN, NAN, Guided::Alt::none(), NAN);
             break;
         case Swarm::Verb::StartMission:
+            ++_startRunning;
             current->startMission();
+            --_startRunning;
             r = { true, QString() };
             break;
         }
@@ -765,11 +948,244 @@ QVariantMap SwarmControl::_execute(Plan plan)
     return out;
 }
 
+SwarmControl::Pending *SwarmControl::_pendingFor(int token, int sysid)
+{
+    for (Pending &p : _pending) {
+        if (p.token == token && p.sysid == sysid && !p.cancelled) {
+            return &p;
+        }
+    }
+    return nullptr;
+}
+
+void SwarmControl::_stopFirstItemWatch(Pending &p)
+{
+    if (p.currentWatch) {
+        disconnect(p.currentWatch);
+    }
+    p.currentWatch = QMetaObject::Connection();
+    if (p.requestId != 0) {
+        // A late answer to this request now finds nothing.
+        firstItemRequests().remove(p.requestId);
+        p.requestId = 0;
+    }
+}
+
+void SwarmControl::_endSettingItem(Pending &p, Swarm::Outcome outcome, const QString &detail)
+{
+    _stopFirstItemWatch(p);
+    p.settingItem = false;
+    p.outcome = outcome;
+    p.detail = detail;
+    _publishResults();
+}
+
+QString SwarmControl::_startCheck(Pending &p)
+{
+    // The same checks before the fallback message and before the start (MUST-A).
+    const auto planIt = _startPlans.constFind(p.token);
+    Vehicle *const current = MultiVehicleManager::instance()->getVehicleById(p.sysid);
+    if (planIt == _startPlans.constEnd()) {
+        return tr("this confirmation is no longer open");
+    }
+    if (!p.vehicle || current != p.vehicle.data()) {
+        return tr("disconnected before the start was sent");
+    }
+    if (MultiVehicleManager::instance()->sysidDuplicate(p.sysid)) {
+        return SysidLinkGuard::holdReason(p.sysid);
+    }
+    if (_isStale(current)) {
+        return tr("link lost");
+    }
+    const QString air = inAirRefusal(current, vehicleName(p.sysid));
+    if (!air.isEmpty()) {
+        return air;
+    }
+    const QString slow = highLatencyRefusal(current, vehicleName(p.sysid));
+    if (!slow.isEmpty()) {
+        return slow;
+    }
+    // Bounded, and nothing changed on the aircraft since the confirmation.
+    if ((nowMs() - p.confirmMs) > kStartTotalCapMs) {
+        return tr("took too long to set the first item");
+    }
+    if (current->armed() != p.armedAtConfirm || current->flightMode() != p.modeAtConfirm) {
+        return tr("flight mode or armed state changed since the confirmation");
+    }
+    if (planIt->recheck) {
+        return planIt->recheck(p.sysid, current);
+    }
+    return QString();
+}
+
+void SwarmControl::_setFirstItem(int token, int sysid, Vehicle *vehicle)
+{
+    Pending *const p = _pendingFor(token, sysid);
+    if (!p) {
+        return;
+    }
+    const SharedLinkInterfacePtr link = vehicle->vehicleLinkManager() ? vehicle->vehicleLinkManager()->primaryLink().lock()
+                                                                      : SharedLinkInterfacePtr();
+    if (!link) {
+        _endSettingItem(*p, Swarm::Outcome::NotSent, tr("could not set the first item: no link"));
+        return;
+    }
+    // Only a MISSION_CURRENT from this aircraft, after this request, with the
+    // first item counts; not a value GC kept from before.
+    const int firstSeq = p->firstSeq;
+    const int compId = vehicle->defaultComponentId();
+    p->firstItemSeen = false;
+    p->currentWatch = connect(vehicle, &Vehicle::mavlinkMessageReceived, this,
+                              [this, token, sysid, compId, firstSeq](const mavlink_message_t &message) {
+        // The autopilot's own MISSION_CURRENT only; the latest one decides.
+        if (message.sysid != sysid || message.compid != compId || message.msgid != MAVLINK_MSG_ID_MISSION_CURRENT) {
+            return;
+        }
+        mavlink_mission_current_t current;
+        mavlink_msg_mission_current_decode(&message, &current);
+        if (Pending *const q = _pendingFor(token, sysid)) {
+            q->firstItemSeen = int(current.seq) == firstSeq;
+        }
+    });
+    noteCommanded(sysid);
+    const quintptr id = nextFirstItemRequestId();
+    FirstItemRequest request;
+    request.control = this;
+    request.token = token;
+    request.sysid = sysid;
+    firstItemRequests().insert(id, request);
+    p->requestId = id;
+    const Vehicle::MavCmdAckHandlerInfo_t handler { &firstItemAck, reinterpret_cast<void *>(id), nullptr, nullptr };
+    qCDebug(SwarmControlLog) << "planned start: first item" << firstSeq << "for sysid" << sysid;
+    vehicle->sendMavCommandWithHandler(&handler, vehicle->defaultComponentId(), MAV_CMD_DO_SET_MISSION_CURRENT,
+                                       float(firstSeq));
+}
+
+void SwarmControl::firstItemAnswered(int token, int sysid, int result, int failureCode)
+{
+    Pending *const p = _pendingFor(token, sysid);
+    // A late answer, after the entry ended or was replaced, is not read.
+    if (!p || !p->settingItem || p->outcome != Swarm::Outcome::Waiting) {
+        return;
+    }
+    p->requestId = 0;       // answered: the registry entry is gone
+    if (failureCode == Vehicle::MavCmdResultFailureNoResponseToCommand) {
+        _endSettingItem(*p, Swarm::Outcome::NotSent, tr("could not set the first item: no answer"));
+        return;
+    }
+    if (failureCode == Vehicle::MavCmdResultFailureDuplicateCommand) {
+        _endSettingItem(*p, Swarm::Outcome::NotSent, tr("could not set the first item: a request was already waiting"));
+        return;
+    }
+    if (result == MAV_RESULT_ACCEPTED) {
+        _waitFirstItem(token, sysid);
+        return;
+    }
+    if (result == MAV_RESULT_UNSUPPORTED) {
+        // Older autopilots (PX4 before 1.14) take the MISSION_SET_CURRENT
+        // message instead. This answer can come seconds after the request:
+        // every check again before anything more is sent (MUST-A).
+        const QString why = _startCheck(*p);
+        if (!why.isEmpty()) {
+            _endSettingItem(*p, Swarm::Outcome::NotSent, why);
+            return;
+        }
+        Vehicle *const v = p->vehicle.data();
+        const SharedLinkInterfacePtr link = v->vehicleLinkManager() ? v->vehicleLinkManager()->primaryLink().lock()
+                                                                    : SharedLinkInterfacePtr();
+        if (!link) {
+            _endSettingItem(*p, Swarm::Outcome::NotSent, tr("could not set the first item: no link"));
+            return;
+        }
+        mavlink_message_t msg;
+        (void) mavlink_msg_mission_set_current_pack_chan(
+            static_cast<uint8_t>(MAVLinkProtocol::instance()->getSystemId()),
+            static_cast<uint8_t>(MAVLinkProtocol::getComponentId()),
+            link->mavlinkChannel(), &msg,
+            static_cast<uint8_t>(v->id()), static_cast<uint8_t>(v->defaultComponentId()),
+            static_cast<uint16_t>(p->firstSeq));
+        (void) v->sendMessageOnLinkThreadSafe(link.get(), msg);
+        _waitFirstItem(token, sysid);
+        return;
+    }
+    _endSettingItem(*p, Swarm::Outcome::NotSent, tr("could not set the first item: refused (result %1)").arg(result));
+}
+
+void SwarmControl::_waitFirstItem(int token, int sysid)
+{
+    // Wait, a bounded time, for the aircraft to report the first item.
+    QElapsedTimer *const elapsed = new QElapsedTimer;
+    elapsed->start();
+    QTimer *const poll = new QTimer(this);
+    poll->setInterval(100);
+    (void) connect(poll, &QTimer::timeout, this, [this, poll, elapsed, token, sysid]() {
+        Pending *const p = _pendingFor(token, sysid);
+        bool done = !p || !p->settingItem || p->outcome != Swarm::Outcome::Waiting || !p->vehicle;
+        if (!done && p->firstItemSeen) {
+            done = true;
+            // Deferred: QGC's start waits for answers while it processes events.
+            QTimer::singleShot(0, this, [this, token, sysid]() { _startAfterFirstItem(token, sysid); });
+        } else if (!done && elapsed->elapsed() > kFirstItemWaitMs) {
+            done = true;
+            _endSettingItem(*p, Swarm::Outcome::NotSent,
+                            tr("could not set the first item: the aircraft did not report it within %1 s")
+                                .arg(kFirstItemWaitMs / 1000));
+        }
+        if (done) {
+            poll->stop();
+            poll->deleteLater();
+            delete elapsed;
+        }
+    });
+    poll->start();
+}
+
+void SwarmControl::_startAfterFirstItem(int token, int sysid)
+{
+    Pending *p = _pendingFor(token, sysid);
+    if (!p || !p->settingItem || p->outcome != Swarm::Outcome::Waiting) {
+        return;
+    }
+    // Every check again, straight before the start.
+    const QString why = _startCheck(*p);
+    if (!why.isEmpty()) {
+        _endSettingItem(*p, Swarm::Outcome::NotSent, why);
+        return;
+    }
+    Vehicle *const current = p->vehicle.data();
+    // Step 2: the start.
+    _stopFirstItemWatch(*p);
+    p->settingItem = false;
+    p->sentMs = nowMs();
+    noteCommanded(sysid);
+    const int genBefore = _sysidGen.value(sysid);
+    const QPointer<Vehicle> target(current);
+    qCDebug(SwarmControlLog) << "planned start: first item set, starting sysid" << sysid;
+    ++_startRunning;
+    current->startMission();
+    --_startRunning;
+    p = nullptr;        // the list may have changed while the start waited for answers
+    // A newer command for this aircraft ran while the start was running:
+    // its result says so. It is not sent again here: a send from here would
+    // skip the target checks every command goes through. QGC's start waits
+    // for answers excluding user input, but timers, network events and a
+    // slider accepted by its animation can still run in between; confirm()
+    // refuses while _startRunning is set, so no Swarm command is sent then.
+    if (target && _sysidGen.value(sysid) != genBefore) {
+        if (Pending *const q = _pendingFor(_lastToken.value(sysid), sysid)) {
+            const QString note = tr("a start was still running for this aircraft when this was sent");
+            q->detail = q->detail.isEmpty() ? note : tr("%1; %2").arg(q->detail, note);
+        }
+        qCInfo(SwarmControlLog) << "sysid" << sysid << "newer command while its start was running";
+    }
+    _publishResults();
+}
+
 void SwarmControl::_setOutcome(int sysid, Swarm::Outcome outcome, const QString &detail, int mavCmd, bool fromAck)
 {
     bool changed = false;
     for (Pending &p : _pending) {
-        if (p.sysid != sysid) {
+        if (p.sysid != sysid || p.settingItem) {
             continue;
         }
         // Reaching the target state is the strongest answer: it corrects a
@@ -798,7 +1214,7 @@ void SwarmControl::_publishResults()
 {
     QVariantList rows;
     for (const Pending &p : _pending) {
-        if (p.token != _resultsToken) {
+        if (p.token != _resultsToken && !p.cancelled) {
             continue;
         }
         QVariantMap row;
@@ -826,10 +1242,34 @@ void SwarmControl::_publishResults()
 
 void SwarmControl::dismissResults()
 {
-    _resultsToken = 0;
+    // A start still setting its first item ends and stays shown.
+    const QList<Pending> cancelled = _cancelWaitingStarts(tr("closing the results"));
     _pending.clear();
+    _startPlans.clear();
+    if (!cancelled.isEmpty()) {
+        _pending = cancelled;
+        _publishResults();
+        return;
+    }
+    _resultsToken = 0;
     _results.clear();
     emit resultsChanged();
+}
+
+QList<SwarmControl::Pending> SwarmControl::_cancelWaitingStarts(const QString &by)
+{
+    QList<Pending> out;
+    for (Pending &p : _pending) {
+        if (p.settingItem && p.outcome == Swarm::Outcome::Waiting) {
+            _stopFirstItemWatch(p);
+            p.settingItem = false;
+            p.cancelled = true;
+            p.outcome = Swarm::Outcome::NotSent;
+            p.detail = tr("start cancelled by %1").arg(by);
+            out << p;
+        }
+    }
+    return out;
 }
 
 // ---------------------------------------------------------------- watching
@@ -884,7 +1324,8 @@ void SwarmControl::_vehicleAdded(Vehicle *v)
         const QString before = it->mode;
         it->mode = mode;
         for (const Pending &p : _pending) {
-            if (p.sysid == sysid && (p.outcome == Swarm::Outcome::Waiting || p.outcome == Swarm::Outcome::Refused
+            if (p.sysid == sysid && !p.settingItem
+                && (p.outcome == Swarm::Outcome::Waiting || p.outcome == Swarm::Outcome::Refused
                                      || p.outcome == Swarm::Outcome::NoAnswer)
                 && _inTargetState(p.verb, vv)) {
                 _setOutcome(sysid, Swarm::Outcome::Accepted, QString(), 0, false);
@@ -908,7 +1349,7 @@ void SwarmControl::_vehicleAdded(Vehicle *v)
         const bool flyingBefore = it->flying || (it->lastFlyingMs > 0 && (nowMs() - it->lastFlyingMs) <= Swarm::kFlyingRecentMs);
         it->armed = armed;
         for (const Pending &p : _pending) {
-            if (p.sysid == sysid && p.outcome == Swarm::Outcome::Waiting && _inTargetState(p.verb, vv)) {
+            if (p.sysid == sysid && !p.settingItem && p.outcome == Swarm::Outcome::Waiting && _inTargetState(p.verb, vv)) {
                 _setOutcome(sysid, Swarm::Outcome::Accepted, QString(), 0, false);
                 break;
             }
@@ -982,8 +1423,12 @@ void SwarmControl::_vehicleRemoved(Vehicle *v)
     bool changed = false;
     for (Pending &p : _pending) {
         if (p.sysid == sysid && p.outcome == Swarm::Outcome::Waiting) {
-            p.outcome = Swarm::Outcome::NoAnswer;
-            p.detail = tr("disconnected");
+            const bool beforeStart = p.settingItem;
+            _stopFirstItemWatch(p);
+            p.settingItem = false;
+            // A planned start still setting its first item never sent the start.
+            p.outcome = beforeStart ? Swarm::Outcome::NotSent : Swarm::Outcome::NoAnswer;
+            p.detail = beforeStart ? tr("disconnected before the start was sent") : tr("disconnected");
             changed = true;
         }
     }
@@ -1006,7 +1451,17 @@ void SwarmControl::_tick()
     const qint64 now = nowMs();
     bool changed = false;
     for (Pending &p : _pending) {
-        if (p.outcome == Swarm::Outcome::Waiting && (now - p.sentMs) > kResultTimeoutMs) {
+        // A planned start setting its first item has its own bounded wait,
+        // and never outlives the whole cap.
+        if (p.settingItem && p.outcome == Swarm::Outcome::Waiting && (now - p.confirmMs) > kStartTotalCapMs) {
+            _stopFirstItemWatch(p);
+            p.settingItem = false;
+            p.outcome = Swarm::Outcome::NotSent;
+            p.detail = tr("took too long to set the first item");
+            changed = true;
+            continue;
+        }
+        if (!p.settingItem && p.outcome == Swarm::Outcome::Waiting && (now - p.sentMs) > kResultTimeoutMs) {
             p.outcome = Swarm::Outcome::NoAnswer;
             changed = true;
         }
