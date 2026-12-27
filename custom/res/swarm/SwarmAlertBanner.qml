@@ -24,6 +24,14 @@ Rectangle {
     readonly property var  _alerts: SwarmControl.alerts
     readonly property real _pad:    ScreenTools.defaultFontPixelWidth
     readonly property real _maxW:   ScreenTools.defaultFontPixelWidth * 56
+    // r14: the box stays inside the window. Room below where the cards start, minus the telemetry readout at the bottom;
+    // when not every alert fits, the newest show and the first line says how many more wait (Dismiss shows the next).
+    readonly property real _rowH:   ScreenTools.defaultFontPixelHeight * 3
+    readonly property real _room:   mainWindow.height - ScreenTools.toolbarHeight - mainWindow._cardsTop
+                                    - ScreenTools.defaultFontPixelHeight * 6 - _pad * 2
+    readonly property int  _fit:    Math.max(1, Math.floor(_room / _rowH))
+    readonly property int  _shown:  Math.min(_alerts.length, _fit)
+    readonly property int  _hidden: _alerts.length - _shown
 
     visible:        _alerts.length > 0
     width:          Math.min(_maxW, col.implicitWidth + _pad * 4)
@@ -47,20 +55,23 @@ Rectangle {
 
         Repeater {
             // Newest first.
-            model: _alerts.slice().reverse()
+            model: _alerts.slice().reverse().slice(0, banner._shown)
 
             delegate: RowLayout {
                 Layout.fillWidth:   true
                 spacing:            _pad
 
                 required property var modelData
+                required property int index
 
                 QGCLabel {
                     Layout.fillWidth:   true
                     font.bold:          true
                     wrapMode:           Text.WordWrap
                     textFormat:         Text.PlainText
-                    text:               qsTr("Alert: %1").arg(modelData.text)
+                    text:               index === 0 && banner._hidden > 0
+                                            ? qsTr("Alert: %1 (%2 more)").arg(modelData.text).arg(banner._hidden)
+                                            : qsTr("Alert: %1").arg(modelData.text)
                     Accessible.role:    Accessible.AlertMessage
                     Accessible.name:    text
                 }

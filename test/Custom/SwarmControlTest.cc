@@ -14,12 +14,15 @@
 #include "ParameterManager.h"
 #include "QmlObjectListModel.h"
 #include "SysidLinkGuard.h"
+#include "FirmwarePlugin.h"
 #include "Vehicle.h"
 #include "VehicleLinkManager.h"
 
 #include <functional>
 
 #include <QtCore/QElapsedTimer>
+#include <QtCore/QSettings>
+#include <QtCore/QTimer>
 #include <QtCore/QRegularExpression>
 #include <QtTest/QSignalSpy>
 #include <QtTest/QTest>
@@ -1184,4 +1187,57 @@ void SwarmControlTest::_sameAircraftBackIsNotReplaced()
     otherLink.uid2.clear();
     otherLink.uid = QStringLiteral("00000000000000ab");            // uid against uid2: unknown, not the same
     QVERIFY(!SysidLinkGuard::sameIdentity(before, otherLink));
+}
+
+// G128: a Start mission for an aircraft whose takeoff or mode wait is still running is not sent; the row says so.
+void SwarmControlTest::_startNotSentWhileAWaitRunsOnThatAircraft()
+{
+    // A mode change goes out as DO_SET_MODE, which the mock never acts on, so A's mode wait stays open.
+    QSettings settings;
+    const QVariant before = settings.value(QStringLiteral("RotorLab/px4DoSetMode"));
+    const bool had = settings.contains(QStringLiteral("RotorLab/px4DoSetMode"));
+    settings.setValue(QStringLiteral("RotorLab/px4DoSetMode"), true);
+
+    QVERIFY(_startAircraft(2));
+    _armAll();      // Start mission leaves out an aircraft that is not armed
+    SwarmControl sc;
+    MultiVehicleManager *const mvm = MultiVehicleManager::instance();
+    Vehicle *const a = _vehicleFor(_links.at(0));
+    MockLink *const mockA = _mock(_links.at(0));
+    mvm->deselectAllVehicles();
+    mvm->selectVehicle(a->id());
+    const QVariantMap plan = sc.prepare(QStringLiteral("startmission"), QStringLiteral("selected"));
+    QVERIFY2(plan.value(QStringLiteral("ok")).toBool(), qPrintable(plan.value(QStringLiteral("reason")).toString()));
+    const int token = plan.value(QStringLiteral("token")).toInt();
+    mockA->clearReceivedMavCommandCounts();
+
+    bool confirmedInsideWait = false;
+    bool confirmOk = false;
+    QTimer::singleShot(0, this, [&] {
+        // Inside A's RTL mode wait: the processEvents of the wait runs this.
+        confirmedInsideWait = a->firmwarePlugin()->modeWaitRunning(a);
+        confirmOk = sc.confirm(token).value(QStringLiteral("ok")).toBool();
+        a->noteFlightModeRequestQuiet();     // A's wait ends at its next poll
+    });
+    a->firmwarePlugin()->guidedModeRTL(a, false);
+
+    // Restore the setting before anything can fail.
+    if (had) {
+        settings.setValue(QStringLiteral("RotorLab/px4DoSetMode"), before);
+    } else {
+        settings.remove(QStringLiteral("RotorLab/px4DoSetMode"));
+    }
+
+    QVERIFY(confirmedInsideWait);
+    QVERIFY(confirmOk);
+    QVERIFY(waitFor([&sc] { return allFinal(sc, 1); }, SwarmControl::kResultTimeoutMs + 5000));
+    const QVariantMap row = rowFor(sc, a->id());
+    QCOMPARE(row.value(QStringLiteral("outcome")).toInt(), int(Swarm::Outcome::NotSent));
+    QVERIFY2(row.value(QStringLiteral("detail")).toString().contains(QStringLiteral("a takeoff or start was already waiting on this aircraft")),
+             qPrintable(row.value(QStringLiteral("detail")).toString()));
+    QVERIFY(plainWording(row.value(QStringLiteral("text")).toString()));
+    // Nothing of a start went out: no arming, no takeoff.
+    QTest::qWait(500);
+    QCOMPARE(mockA->receivedMavCommandCount(MAV_CMD_COMPONENT_ARM_DISARM), 0);
+    QCOMPARE(mockA->receivedMavCommandCount(MAV_CMD_NAV_TAKEOFF), 0);
 }

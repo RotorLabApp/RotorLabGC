@@ -2,6 +2,17 @@
 
 RotorLab GC is built on QGroundControl. RotorLab's releases come first; the history inherited from upstream QGroundControl follows, unchanged, under [Upstream QGroundControl history](#upstream-qgroundcontrol-history).
 
+## [RotorLab GC] 5.7.0
+
+RotorLab GC is a modified version of QGroundControl. Changes since 5.6.0:
+
+- **Fixed**: an emergency stop or disarm pressed while the aircraft had not yet answered an arm request was refused by the app and not sent. It is now always sent.
+- **Fixed**: with several aircraft connected, an alert could cover the Return, Land and Hold buttons.
+- **Fixed**: on small screens, the Hold button could lie over an Arm button.
+- **Better**: a mode change that is still being retried stops as soon as you send another command or the aircraft reports another mode.
+- **Better**: a second tap on takeoff or start while the first is still waiting says so and sends nothing.
+- **Before you upgrade**: this release was tested with simulated aircraft only, not with real aircraft.
+
 ## [RotorLab GC] 5.6.0
 
 RotorLab GC is a modified version of QGroundControl. Changes since 5.5.0:

@@ -9,6 +9,7 @@
 
 #include <QtQuick/QQuickWindow>
 #include <QtWidgets/QApplication>
+#include <cstdio>
 
 #ifdef Q_OS_MACOS
     #include <QtCore/QProcessEnvironment>
@@ -117,10 +118,20 @@ int main(int argc, char *argv[])
     // builds, so they can be executed together in the same device.
     // Stable and Daily have same QGC_APP_NAME so they would
     // not be able to run at the same time
-    const QString runguardString = QStringLiteral("%1 RunGuardKey").arg(QGC_APP_NAME);
+    // The CI boot test gets a key of its own (per process), so two copies
+    // under one Windows account can never block each other.
+    QString runguardString = QStringLiteral("%1 RunGuardKey").arg(QGC_APP_NAME);
+    if (simpleBootTest) {
+        runguardString += QStringLiteral(" BootTest %1").arg(QCoreApplication::applicationPid());
+    }
 
     RunGuard guard(runguardString);
     if (!bypassRunGuard && !guard.tryToRun()) {
+        if (simpleBootTest) {
+            // never wait on a dialog nobody can see
+            fprintf(stderr, "%s boot test: could not take the run guard\n", QGC_APP_NAME);
+            return 3;
+        }
         QApplication errorApp(argc, argv);
         QMessageBox::critical(nullptr, QObject::tr("Error"),
             QObject::tr("A second instance of %1 is already running. Please close the other instance and try again.").arg(QGC_APP_NAME)

@@ -80,6 +80,21 @@ public:
 
     void                updateAvailableFlightModes      (FlightModeList &modeList) override;
 
+    /// PX4 reads MAV_CMD_DO_SET_MODE param2 as the main mode byte and param3 as the sub mode byte. QGC's packed
+    /// custom_mode holds the main mode in bits 16 to 23 and the sub mode in bits 24 to 31.
+    static void px4DoSetModeParams(uint32_t custom_mode, float *main_mode, float *sub_mode);
+
+    /// GC option (G120 GA12). Off unless the setting RotorLab/px4DoSetMode is true. When on, guided actions (RTL,
+    /// land, takeoff, mission, goto) send DO_SET_MODE first and fall back to SET_MODE on the last retry.
+    static bool doSetModeEnabled();
+
+    /// G128: PX4 1.17 answers ACCEPTED but never enters these five through DO_SET_MODE (Rattitude, Simple,
+    /// Orbit, Ready, Return to Groundstation); a request for one uses the stock SET_MODE on every try.
+    static bool modeNeedsStockPath(uint32_t custom_mode);
+
+protected:
+    void _requestFlightMode(Vehicle *vehicle, const QString &flightMode, int attempt) const override;
+
 private slots:
     void _mavCommandResult(int vehicleId, int component, int command, int result, int failureCode);
 

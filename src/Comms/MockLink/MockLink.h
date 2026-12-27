@@ -16,6 +16,7 @@
 #include "MockLinkMissionItemHandler.h"
 
 #include <QtCore/QElapsedTimer>
+#include <QtCore/QList>
 #include <QtCore/QLoggingCategory>
 #include <QtCore/QMap>
 #include <QtCore/QMutex>
@@ -105,7 +106,23 @@ public:
     /// Returns the filename for the simulated log file. Only available after a download is requested.
     QString logDownloadFile() const { return _logDownloadFilename; }
 
-    void clearReceivedMavCommandCounts() { _receivedMavCommandCountMap.clear(); }
+    void clearReceivedMavCommandCounts() { _receivedMavCommandCountMap.clear(); clearReceivedRecords(); }
+
+    /// G128 test seam: every COMMAND_LONG and SET_MODE the mock received, with its parameters, sender and arrival time
+    /// (wall clock, milliseconds since the epoch, taken on the mock's thread). Counters alone cannot say what a command carried.
+    struct ReceivedRecord {
+        bool isSetMode = false;     ///< true: a SET_MODE message (customMode is set), false: a COMMAND_LONG (command and p1 to p3 are set)
+        int command = 0;
+        float p1 = 0;
+        float p2 = 0;
+        float p3 = 0;
+        uint32_t customMode = 0;
+        int sysid = 0;
+        int compid = 0;
+        qint64 wallMs = 0;
+    };
+    QList<ReceivedRecord> receivedRecords() const { const QMutexLocker locker(&_recordMutex); return _records; }
+    void clearReceivedRecords() { const QMutexLocker locker(&_recordMutex); _records.clear(); }
     int receivedMavCommandCount(MAV_CMD command) const { return _receivedMavCommandCountMap[command]; }
 
     enum RequestMessageFailureMode_t {
@@ -288,6 +305,8 @@ private:
     RequestMessageFailureMode_t _requestMessageFailureMode = FailRequestMessageNone;
 
     QMap<MAV_CMD, int> _receivedMavCommandCountMap;
+    mutable QMutex _recordMutex;
+    QList<ReceivedRecord> _records;
     QMap<int, QMap<QString, QVariant>> _mapParamName2Value;
     QMap<int, QMap<QString, MAV_PARAM_TYPE>> _mapParamName2MavParamType;
 

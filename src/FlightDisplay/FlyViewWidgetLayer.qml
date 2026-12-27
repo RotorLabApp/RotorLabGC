@@ -88,14 +88,18 @@ Item {
     Loader {
         id:                         vehicleStripLoader
         anchors.top:                parent.top
-        anchors.topMargin:          _layoutMargin
+        // r13: on a phone-width window there is no room for the strip beside QGC's multi-vehicle panel (it would lie over
+        // that panel's buttons), so the strip goes below the panel, full width. Nothing of ours lies over a stock command.
+        readonly property real  _sideRoom:      _root.width - (topRightPanel.visible ? topRightPanel.width : topRightColumnLayout.width) * 2 - _layoutMargin * 4
+        readonly property bool  _belowPanel:    _sideRoom < ScreenTools.defaultFontPixelWidth * 30
+        anchors.topMargin:          _layoutMargin + (_belowPanel ? (topRightPanel.visible ? topRightPanel.height : topRightColumnLayout.height) + _layoutMargin : 0)
         anchors.horizontalCenter:   parent.horizontalCenter
         active:                     SwarmControl.stripVisible && !QGroundControl.videoManager.fullScreen
         source:                     "qrc:/custom/swarm/VehicleStrip.qml"
         onLoaded: {
             item.maximumWidth = Qt.binding(function() {
-                return Math.max(ScreenTools.defaultFontPixelWidth * 30,
-                                _root.width - (topRightPanel.visible ? topRightPanel.width : topRightColumnLayout.width) * 2 - _layoutMargin * 4)
+                return _belowPanel ? _root.width - _layoutMargin * 2
+                                   : Math.max(ScreenTools.defaultFontPixelWidth * 30, _sideRoom)
             })
         }
     }

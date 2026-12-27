@@ -41,6 +41,10 @@ if(QGC_CUSTOM_BUILD)
         Custom/LicenseStubTest.cc
         Custom/LicenseStubTest.h
         Custom/LicenseTestRecords.h
+        Custom/ModeWaitTest.cc
+        Custom/ModeWaitTest.h
+        Custom/Px4DoSetModeTest.cc
+        Custom/Px4DoSetModeTest.h
         Custom/RotorLabCrewTest.cc
         Custom/RotorLabCrewTest.h
         Custom/RotorLabFilingTest.cc
@@ -152,6 +156,8 @@ if(QGC_CUSTOM_BUILD)
         add_qgc_test(Plan3DTest)
         add_qgc_test(Plan3DEditTest)
     endif()
+    add_qgc_test(ModeWaitTest)
+    add_qgc_test(Px4DoSetModeTest)
     add_qgc_test(RotorLabCrewTest)
     add_qgc_test(RotorLabFilingTest)
     add_qgc_test(RotorLabRosterTest)

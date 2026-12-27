@@ -7,6 +7,7 @@
  *
  ****************************************************************************/
 
+#include <QtCore/QMetaMethod>
 #include "Vehicle.h"
 #include "Actuators.h"
 #include "ADSBVehicleManager.h"
@@ -1613,6 +1614,9 @@ QGeoCoordinate Vehicle::homePosition()
 
 void Vehicle::setArmed(bool armed, bool showError)
 {
+    if (!armed) {
+        noteFlightModeRequestQuiet();   // a disarm ends a running arming wait: no takeoff after it
+    }
     // We specifically use COMMAND_LONG:MAV_CMD_COMPONENT_ARM_DISARM since it is supported by more flight stacks.
     sendMavCommand(_defaultComponentId,
                    MAV_CMD_COMPONENT_ARM_DISARM,
@@ -1650,9 +1654,36 @@ bool Vehicle::setFlightModeCustom(const QString& flightMode, uint8_t* base_mode,
     return _firmwarePlugin->setFlightMode(flightMode, base_mode, custom_mode);
 }
 
+bool Vehicle::isModeAffectingCommand(int command)
+{
+    switch (command) {
+    case MAV_CMD_DO_SET_MODE: case MAV_CMD_NAV_RETURN_TO_LAUNCH: case MAV_CMD_NAV_LAND: case MAV_CMD_NAV_TAKEOFF:
+    case MAV_CMD_DO_REPOSITION: case MAV_CMD_DO_ORBIT: case MAV_CMD_MISSION_START: case MAV_CMD_DO_PAUSE_CONTINUE:
+    case MAV_CMD_NAV_VTOL_TAKEOFF: case MAV_CMD_NAV_VTOL_LAND: case MAV_CMD_DO_VTOL_TRANSITION:
+    case MAV_CMD_DO_FLIGHTTERMINATION: case MAV_CMD_DO_GO_AROUND:
+    case MAV_CMD_NAV_LOITER_UNLIM: case MAV_CMD_NAV_LOITER_TURNS: case MAV_CMD_NAV_LOITER_TIME: case MAV_CMD_NAV_LOITER_TO_ALT:
+        return true;
+    default:
+        return false;
+    }
+}
+
+void Vehicle::noteFlightModeRequest(int command)
+{
+    emit flightModeCommandSent(command);   // G121
+    _lastFlightModeRequestMs = QDateTime::currentMSecsSinceEpoch();   // G116
+    ++_flightModeRequestCount;                                       // G120
+}
+
+void Vehicle::noteFlightModeRequestQuiet()
+{
+    _lastFlightModeRequestMs = QDateTime::currentMSecsSinceEpoch();
+    ++_flightModeRequestCount;
+}
+
 void Vehicle::setFlightMode(const QString& flightMode)
 {
-    _lastFlightModeRequestMs = QDateTime::currentMSecsSinceEpoch();   // G116
+    noteFlightModeRequest();
 
     uint8_t     base_mode;
     uint32_t    custom_mode;
@@ -2350,6 +2381,7 @@ bool Vehicle::inFwdFlight() const
 
 void Vehicle::emergencyStop()
 {
+    noteFlightModeRequestQuiet();   // an emergency stop ends a running arming wait
     sendMavCommand(
                 _defaultComponentId,
                 MAV_CMD_COMPONENT_ARM_DISARM,
@@ -2639,10 +2671,33 @@ void Vehicle::_sendMavCommandWorker(
     MAV_FRAME   frame, 
     float param1, float param2, float param3, float param4, double param5, double param6, float param7)
 {
+    if (isModeAffectingCommand(static_cast<int>(command))) {   // G128: the choke point
+        noteFlightModeRequest(static_cast<int>(command));
+    }
+
     // We can't send commands to compIdAll using this method. The reason being that we would get responses back possibly from multiple components
     // which this code can't handle.
     // We also can't send the majority of commands again if we are already waiting for a response from that same command. If we did that we would not be able to discern
     // which ack was associated with which command.
+    // A disarm or an emergency stop is never held back because an arm request is still waiting for its answer
+    // (a pilot's stop while a takeoff waits for arming): it always goes out.
+    const bool stopsTheMotors = (command == MAV_CMD_COMPONENT_ARM_DISARM) && (param1 < 0.5f);
+    if (stopsTheMotors && !(targetCompId == MAV_COMP_ID_ALL)) {
+        // Only one ARM_DISARM entry may wait, so an answer can never be matched to the wrong request: the older
+        // (arm) entry ends as failed now ("superseded") and its handler is told.
+        const int older = _findMavCommandListEntryIndex(targetCompId, command);
+        if (older != -1) {
+            const MavCommandListEntry_t old = _mavCommandList.takeAt(older);
+            if (old.ackHandlerInfo.resultHandler) {
+                mavlink_command_ack_t ack = {};
+                ack.command = command;
+                ack.result = MAV_RESULT_FAILED;
+                (*old.ackHandlerInfo.resultHandler)(old.ackHandlerInfo.resultHandlerData, targetCompId, ack, MavCmdResultFailureDuplicateCommand);
+            } else {
+                emit mavCommandResult(_id, targetCompId, command, MAV_RESULT_FAILED, MavCmdResultFailureDuplicateCommand);
+            }
+        }
+    }
     if ((targetCompId == MAV_COMP_ID_ALL) || (isMavCommandPending(targetCompId, command) && !_commandCanBeDuplicated(command))) {
         bool    compIdAll       = targetCompId == MAV_COMP_ID_ALL;
         QString rawCommandName  = MissionCommandTree::instance()->rawName(command);
@@ -2715,7 +2770,14 @@ void Vehicle::_sendMavCommandFromList(int index)
             emit mavCommandResult(_id, commandEntry.targetCompId, commandEntry.command, MAV_RESULT_FAILED, MavCmdResultFailureNoResponseToCommand);
         }
         if (commandEntry.showError) {
-            qgcApp()->showAppMessage(tr("Vehicle did not respond to command: %1").arg(rawCommandName));
+            if ((commandEntry.command == MAV_CMD_DO_SET_MODE)
+                && isSignalConnected(QMetaMethod::fromSignal(&Vehicle::flightModeChangeFailed))) {
+                emit flightModeChangeFailed();      // said on the strip in plain words, never a box over the map
+            } else if (commandEntry.command == MAV_CMD_DO_SET_MODE) {
+                qgcApp()->showAppMessage(tr("The aircraft did not change mode. Use the RC."));
+            } else {
+                qgcApp()->showAppMessage(tr("Vehicle did not respond to command: %1").arg(rawCommandName));
+            }
         }
         return;
     }

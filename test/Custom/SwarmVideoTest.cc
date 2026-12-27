@@ -17,6 +17,7 @@
 #include "MockConfiguration.h"
 #include "MockLink.h"
 #include "MultiVehicleManager.h"
+#include "ParameterManager.h"
 #include "QGCCorePlugin.h"
 #include "QmlObjectListModel.h"
 #include "SettingsManager.h"
@@ -56,6 +57,36 @@ bool waitFor(const std::function<bool()> &condition, int timeoutMs)
         QTest::qWait(50);
     }
     return true;
+}
+
+/// What the connection looks like right now, for a failing wait: the vehicle count, and for each mock link its system ID,
+/// MAVLink channel, whether its Vehicle exists, whether the initial connect finished and how far the parameters are.
+QString connectState(const QList<SharedLinkInterfacePtr> &links)
+{
+    MultiVehicleManager *const mvm = MultiVehicleManager::instance();
+    QStringList ids;
+    for (int i = 0; i < mvm->vehicles()->count(); i++) {
+        if (const Vehicle *const v = qobject_cast<const Vehicle *>(mvm->vehicles()->get(i))) {
+            ids << QString::number(v->id());
+        }
+    }
+    QStringList parts;
+    parts << QStringLiteral("vehicles=%1 [%2]").arg(mvm->vehicles()->count()).arg(ids.join(QLatin1Char(',')));
+    parts << QStringLiteral("links in LinkManager=%1").arg(LinkManager::instance()->links().size());
+    for (const SharedLinkInterfacePtr &l : links) {
+        const MockLink *const mock = qobject_cast<const MockLink *>(l.get());
+        const int sysid = mock ? mock->vehicleId() : -1;
+        Vehicle *const v = mvm->getVehicleById(sysid);
+        QString s = QStringLiteral("link sysid=%1 channel=%2 vehicle=%3")
+                        .arg(sysid).arg(l ? int(l->mavlinkChannel()) : -1).arg(v ? QStringLiteral("yes") : QStringLiteral("none"));
+        if (v) {
+            s += QStringLiteral(" initialConnectComplete=%1 parametersReady=%2 parameterProgress=%3")
+                     .arg(v->isInitialConnectComplete()).arg(v->parameterManager()->parametersReady())
+                     .arg(v->parameterManager()->loadProgress(), 0, 'f', 2);
+        }
+        parts << s;
+    }
+    return parts.join(QStringLiteral("; "));
 }
 
 bool plainWording(const QString &text)
@@ -682,10 +713,15 @@ void SwarmVideoTest::_receiversStopOnRemovalAndRestart()
     const int goneKey = sv._keyFor(goneVehicle);
     const int goneSysid = goneVehicle->id();
     QVERIFY(goneKey > 0);
+    const QPointer<Vehicle> goneGuard(goneVehicle);
     _links.removeAll(gone);
     gone->disconnect();
     gone.reset();
     QVERIFY(waitFor([mvm] { return mvm->vehicles()->count() == 2; }, 10000));
+    // The Vehicle object is deleted a little later (a 20 ms timer, then a deferred delete). The aircraft comes back only
+    // after the old object is really gone, so nothing of the old one is still around while the new one connects.
+    QVERIFY2(waitFor([&goneGuard] { return goneGuard.isNull(); }, 10000),
+             qPrintable(QStringLiteral("the removed Vehicle object was not deleted: ") + connectState(_links)));
     QVERIFY(stops.contains(goneKey));
     QVERIFY(starts.isEmpty());
     for (const QVariant &k : sv.tileKeys()) {
@@ -696,9 +732,9 @@ void SwarmVideoTest::_receiversStopOnRemovalAndRestart()
     const SharedLinkInterfacePtr back = _startMock(QStringLiteral("G118 mock back"));
     QVERIFY(back);
     _links << back;
-    QVERIFY(waitFor([this, mvm] {
+    QVERIFY2(waitFor([this, mvm] {
         return mvm->vehicles()->count() == 3 && _vehicleFor(_links.last()) && _vehicleFor(_links.last())->isInitialConnectComplete();
-    }, 20000));
+    }, 20000), qPrintable(QStringLiteral("the aircraft that came back did not finish its initial connect: ") + connectState(_links)));
     Vehicle *const backVehicle = _vehicleFor(back);
     ids.insert(backVehicle->id(), ids.value(goneSysid));
     sv.refresh();
@@ -862,9 +898,9 @@ void SwarmVideoTest::_receiversReusedNotLeaked()
         const SharedLinkInterfacePtr back = _startMock(QStringLiteral("G118 mock back"));
         QVERIFY(back);
         _links << back;
-        QVERIFY(waitFor([this, mvm] {
+        QVERIFY2(waitFor([this, mvm] {
             return mvm->vehicles()->count() == 2 && _vehicleFor(_links.last()) && _vehicleFor(_links.last())->isInitialConnectComplete();
-        }, 20000));
+        }, 20000), qPrintable(QStringLiteral("the aircraft that came back did not finish its initial connect: ") + connectState(_links)));
         Vehicle *const backVehicle = _vehicleFor(back);
         ids.insert(backVehicle->id(), ids.value(otherSysid));
         sv.refresh();

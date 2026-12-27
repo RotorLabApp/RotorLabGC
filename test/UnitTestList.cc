@@ -28,6 +28,8 @@
 #include "Plan3DTest.h"
 #include "Plan3DEditTest.h"
 #endif
+#include "ModeWaitTest.h"
+#include "Px4DoSetModeTest.h"
 #include "RotorLabCrewTest.h"
 #include "RotorLabFilingTest.h"
 #include "RotorLabRosterTest.h"
@@ -204,6 +206,8 @@ int runTests(bool stress, QStringView unitTestOptions)
     UT_REGISTER_TEST(Plan3DTest)
     UT_REGISTER_TEST(Plan3DEditTest)
 #endif
+    UT_REGISTER_TEST(ModeWaitTest)
+    UT_REGISTER_TEST(Px4DoSetModeTest)
     UT_REGISTER_TEST(RotorLabCrewTest)
     UT_REGISTER_TEST(RotorLabFilingTest)
     UT_REGISTER_TEST(RotorLabRosterTest)

@@ -475,6 +475,19 @@ public:
     /// (ms since the epoch, 0 never), so a later mode change can be told apart
     /// from one the aircraft made itself.
     qint64 lastFlightModeRequestMs() const { return _lastFlightModeRequestMs; }
+    /// G120: counts every flight mode request GC sends to this vehicle (mode picker, joystick,
+    /// remote commands, guided actions). A retry loop that sees the count move after its own send knows somebody
+    /// else asked for a mode and stops.
+    quint64 flightModeRequestCount() const { return _flightModeRequestCount; }
+    /// Records a flight mode request: sets the G116 time stamp and bumps the count.
+    void noteFlightModeRequest(int command = MAV_CMD_DO_SET_MODE);
+    /// Counts a mode request that was sent outside the command queue (a repeating request) so a running mode
+    /// retry stops, without announcing it (a repeating request must not stop itself).
+    void noteFlightModeRequestQuiet();
+    /// G128: the one list of commands that change what the aircraft is doing or which mode it is in: mode request, RTL,
+    /// land, takeoff, reposition (go to), orbit, mission start, pause. Every sender that reaches the aircraft goes
+    /// through noteFlightModeRequest for these: the command queue (all of them), the swarm's raw sends, user actions.
+    static bool isModeAffectingCommand(int command);
     void setArmed           (bool armed, bool showError);
     void setArmedShowError  (bool armed) { setArmed(armed, true); }
 
@@ -841,6 +854,12 @@ signals:
     void armedPositionChanged();
     void armedChanged                   (bool armed);
     void flightModeChanged              (const QString& flightMode);
+    /// RotorLab GC (G121): GC is sending a command that can change the aircraft's mode or what it is doing (mode request,
+    /// RTL, land, takeoff, reposition/go to, orbit, pause, mission start).
+    void flightModeCommandSent          (int command);
+    /// A mode command got no answer. A receiver says it in plain words; with none connected the
+    /// stock error box shows.
+    void flightModeChangeFailed         ();
     void flyingChanged                  (bool flying);
     void landingChanged                 (bool landing);
     void guidedModeChanged              (bool guidedMode);
@@ -1288,6 +1307,7 @@ private:
     RallyPointManager*              _rallyPointManager          = nullptr;
     VehicleLinkManager*             _vehicleLinkManager         = nullptr;
     qint64                          _lastFlightModeRequestMs    = 0;    ///< G116
+    quint64                         _flightModeRequestCount     = 0;    ///< G120
     FTPManager*                     _ftpManager                 = nullptr;
     InitialConnectStateMachine*     _initialConnectStateMachine = nullptr;
     Actuators*                      _actuators                  = nullptr;

@@ -517,6 +517,13 @@ QStringList MultiVehicleManager::sendCommandOnEveryLink(int sysid, int command,
                                                         float param5, float param6, float param7)
 {
     QStringList sentOn;
+    // G128: a swarm RTL, land, go to or pause reaches the aircraft here, outside the vehicle's command queue; count it so a
+    // retrying mode request stops.
+    if (Vehicle::isModeAffectingCommand(command)) {
+        if (Vehicle *const vehicle = getVehicleById(sysid)) {
+            vehicle->noteFlightModeRequest(command);
+        }
+    }
     // Only links that carried this aircraft's own messages lately, by the same
     // limit as the stale check, and never a forwarding link: a bridge to
     // another station must not carry this command to an aircraft there that

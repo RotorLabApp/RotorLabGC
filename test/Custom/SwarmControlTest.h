@@ -47,6 +47,7 @@ private slots:
     void _sameAircraftBackIsNotReplaced();
     void _disarmInFlightArduPilotOrder();
     void _removalKeepsActiveVehicle();
+    void _startNotSentWhileAWaitRunsOnThatAircraft();
 
 private:
     SharedLinkInterfacePtr _startMock(const QString &name);

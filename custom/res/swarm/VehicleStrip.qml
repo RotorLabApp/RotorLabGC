@@ -39,7 +39,12 @@ Rectangle {
     readonly property var  _results:    SwarmControl.results
     readonly property bool _hasResults: _results.rows !== undefined && _results.rows.length > 0
 
-    width:          Math.min(maximumWidth, mainColumn.implicitWidth + _pad * 4)
+    // Room for the group-command grid (Arm, Return, Land, Hold in a row). Where it does not fit between the tools and the
+    // stock multi-vehicle panel (phone and small landscape windows), the same buttons wrap inside the strip instead of
+    // running out of it, so no button lies over another one.
+    readonly property bool _compact: maximumWidth < ScreenTools.defaultFontPixelWidth * 46
+
+    width:          _compact ? maximumWidth : Math.min(maximumWidth, mainColumn.implicitWidth + _pad * 4)
     height:         mainColumn.implicitHeight + _pad * 4
     radius:         ScreenTools.defaultFontPixelHeight / 3
     color:          Qt.rgba(qgcPal.window.r, qgcPal.window.g, qgcPal.window.b, 0.9)
@@ -50,6 +55,14 @@ Rectangle {
     Accessible.name:    qsTr("Connected aircraft, %1").arg(_mvm.vehicles.count)
 
     QGCPalette { id: qgcPal; colorGroupEnabled: true }
+
+    // Tell the main window where this strip ends (fly view coordinates), so the station's cards start
+    // below it and never cover an aircraft card or its Arm, Return, Land, Hold row. The loader sits at the top margin.
+    Binding {
+        target:     mainWindow
+        property:   "swarmStripBottom"
+        value:      strip.visible ? strip.parent.y + strip.height : 0
+    }
 
     function _isSelected(vehicleId) {
         var sel = _mvm.selectedVehicles
@@ -206,6 +219,7 @@ Rectangle {
         // Group commands. Each opens the guided confirmation that names every
         // aircraft before anything goes. GOTO is not here: it stays one aircraft.
         GridLayout {
+            visible:        !strip._compact
             columns:        5
             rowSpacing:     _pad
             columnSpacing:  _pad
@@ -258,6 +272,62 @@ Rectangle {
                 text:               qsTr("Hold")
                 Accessible.name:    qsTr("Hold all aircraft")
                 onClicked:          _guided.confirmAction(_guided.actionMVPause, "all")
+            }
+        }
+
+        // Compact form of the same group commands: each group wraps inside the strip.
+        ColumnLayout {
+            id:                 compactCmds
+            Layout.fillWidth:   true
+            visible:            strip._compact
+            spacing:            _pad
+
+            readonly property var _selectedButtons: [
+                { text: qsTr("Arm"),    name: qsTr("Arm selected aircraft"),            action: "actionMVArm"   },
+                { text: qsTr("Return"), name: qsTr("Return to launch, selected aircraft"), action: "actionMVRTL" },
+                { text: qsTr("Land"),   name: qsTr("Land selected aircraft"),           action: "actionMVLand"  },
+                { text: qsTr("Hold"),   name: qsTr("Hold selected aircraft"),           action: "actionMVPause" }
+            ]
+            readonly property var _allButtons: [
+                { text: qsTr("Return"), name: qsTr("Return to launch, all aircraft"),   action: "actionMVRTL"   },
+                { text: qsTr("Land"),   name: qsTr("Land all aircraft"),                action: "actionMVLand"  },
+                { text: qsTr("Hold"),   name: qsTr("Hold all aircraft"),                action: "actionMVPause" }
+            ]
+
+            Flow {
+                Layout.fillWidth:   true
+                spacing:            _pad
+                QGCLabel {
+                    text:       qsTr("Selected (%1):").arg(_mvm.selectedVehicles.count)
+                    textFormat: Text.PlainText
+                }
+                Repeater {
+                    model: compactCmds._selectedButtons
+                    delegate: QGCButton {
+                        required property var modelData
+                        text:               modelData.text
+                        enabled:            _mvm.selectedVehicles.count > 0
+                        Accessible.name:    modelData.name
+                        onClicked:          _guided.confirmAction(_guided[modelData.action], "selected")
+                    }
+                }
+            }
+            Flow {
+                Layout.fillWidth:   true
+                spacing:            _pad
+                QGCLabel {
+                    text:       qsTr("All (%1):").arg(_mvm.vehicles.count)
+                    textFormat: Text.PlainText
+                }
+                Repeater {
+                    model: compactCmds._allButtons
+                    delegate: QGCButton {
+                        required property var modelData
+                        text:               modelData.text
+                        Accessible.name:    modelData.name
+                        onClicked:          _guided.confirmAction(_guided[modelData.action], "all")
+                    }
+                }
             }
         }
 

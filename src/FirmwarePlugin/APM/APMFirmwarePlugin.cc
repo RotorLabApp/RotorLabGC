@@ -983,6 +983,9 @@ double APMFirmwarePlugin::minimumTakeoffAltitudeMeters(Vehicle* vehicle) const
 
 bool APMFirmwarePlugin::_guidedModeTakeoff(Vehicle *vehicle, double altitudeRel) const
 {
+    if (_startAlreadyRunning(vehicle)) {
+        return false;
+    }
     if (!vehicle->multiRotor() && !vehicle->vtol()) {
         qgcApp()->showAppMessage(tr("Vehicle does not support guided takeoff"));
         return false;
@@ -1005,7 +1008,7 @@ bool APMFirmwarePlugin::_guidedModeTakeoff(Vehicle *vehicle, double altitudeRel)
     }
 
     if (!_armVehicleAndValidate(vehicle)) {
-        qgcApp()->showAppMessage(tr("Unable to takeoff: Vehicle failed to arm."));
+        qgcApp()->showAppMessage(tr("Unable to takeoff: the aircraft did not report armed in time. On a slow link it may arm late. Check its state, then try again."));
         return false;
     }
 
@@ -1022,6 +1025,9 @@ bool APMFirmwarePlugin::_guidedModeTakeoff(Vehicle *vehicle, double altitudeRel)
 
 void APMFirmwarePlugin::startTakeoff(Vehicle *vehicle) const
 {
+    if (_startAlreadyRunning(vehicle)) {
+        return;
+    }
     if (vehicle->flying()) {
         qgcApp()->showAppMessage(tr("Unable to start takeoff: Vehicle is already in the air."));
         return;
@@ -1034,7 +1040,7 @@ void APMFirmwarePlugin::startTakeoff(Vehicle *vehicle) const
         }
 
         if (!_armVehicleAndValidate(vehicle)) {
-            qgcApp()->showAppMessage(tr("Unable to start takeoff: Vehicle failed to arm."));
+            qgcApp()->showAppMessage(tr("Unable to start takeoff: the aircraft did not report armed in time. On a slow link it may arm late. Check its state, then try again."));
             return;
         }
     }
@@ -1042,6 +1048,9 @@ void APMFirmwarePlugin::startTakeoff(Vehicle *vehicle) const
 
 void APMFirmwarePlugin::startMission(Vehicle *vehicle) const
 {
+    if (_startAlreadyRunning(vehicle)) {
+        return;
+    }
     if (vehicle->flying()) {
         // Vehicle already in the air, we just need to switch to auto
         if (!_setFlightModeAndValidate(vehicle, missionFlightMode())) {
@@ -1067,7 +1076,7 @@ void APMFirmwarePlugin::startMission(Vehicle *vehicle) const
         }
 
         if (!_armVehicleAndValidate(vehicle)) {
-            qgcApp()->showAppMessage(tr("Unable to start mission: Vehicle failed to arm."));
+            qgcApp()->showAppMessage(tr("Unable to start mission: the aircraft did not report armed in time. On a slow link it may arm late. Check its state, then try again."));
             return;
         }
     }

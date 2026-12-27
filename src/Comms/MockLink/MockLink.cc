@@ -15,6 +15,7 @@
 #include "QGCLoggingCategory.h"
 #include "FirmwarePlugin.h"
 
+#include <QtCore/QDateTime>
 #include <QtCore/QFile>
 #include <QtCore/QMutexLocker>
 #include <QtCore/QRandomGenerator>
@@ -677,6 +678,16 @@ void MockLink::_handleSetMode(const mavlink_message_t &msg)
 
     Q_ASSERT(request.target_system == _vehicleSystemId);
 
+    {
+        ReceivedRecord record;
+        record.isSetMode = true;
+        record.customMode = request.custom_mode;
+        record.sysid = msg.sysid;
+        record.compid = msg.compid;
+        record.wallMs = QDateTime::currentMSecsSinceEpoch();
+        const QMutexLocker locker(&_recordMutex);
+        _records.append(record);
+    }
     _mavBaseMode = request.base_mode;
     _mavCustomMode = request.custom_mode;
 }
@@ -1084,6 +1095,18 @@ void MockLink::_handleCommandLong(const mavlink_message_t &msg)
     mavlink_msg_command_long_decode(&msg, &request);
 
     _receivedMavCommandCountMap[static_cast<MAV_CMD>(request.command)]++;
+    {
+        ReceivedRecord record;
+        record.command = request.command;
+        record.p1 = request.param1;
+        record.p2 = request.param2;
+        record.p3 = request.param3;
+        record.sysid = msg.sysid;
+        record.compid = msg.compid;
+        record.wallMs = QDateTime::currentMSecsSinceEpoch();
+        const QMutexLocker locker(&_recordMutex);
+        _records.append(record);
+    }
 
     uint8_t commandResult = MAV_RESULT_UNSUPPORTED;
     int missionCurrentAfterAck = -1;

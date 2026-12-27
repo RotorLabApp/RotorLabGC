@@ -51,6 +51,7 @@ void MavlinkAction::sendTo(Vehicle *vehicle)
 {
     if (vehicle) {
         const bool showError = true;
+        vehicle->noteFlightModeRequest(static_cast<int>(_mavCmd));   // G128: a user action may do anything, so it always counts
         vehicle->sendMavCommand(_compId, _mavCmd, showError, _params[0], _params[1], _params[2], _params[3], _params[4], _params[5], _params[6]);
     }
 };

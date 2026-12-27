@@ -913,6 +913,10 @@ QVariantMap SwarmControl::_execute(Plan plan)
             r = Guided::dispatch(current, Guided::Verb::Disarm, NAN, NAN, Guided::Alt::none(), NAN);
             break;
         case Swarm::Verb::StartMission:
+            if (current->firmwarePlugin()->modeWaitRunning(current)) {
+                r = { false, tr("a takeoff or start was already waiting on this aircraft") };
+                break;
+            }
             ++_startRunning;
             current->startMission();
             --_startRunning;
@@ -1161,6 +1165,10 @@ void SwarmControl::_startAfterFirstItem(int token, int sysid)
     const int genBefore = _sysidGen.value(sysid);
     const QPointer<Vehicle> target(current);
     qCDebug(SwarmControlLog) << "planned start: first item set, starting sysid" << sysid;
+    if (current->firmwarePlugin()->modeWaitRunning(current)) {
+        _endSettingItem(*p, Swarm::Outcome::NotSent, tr("a takeoff or start was already waiting on this aircraft"));
+        return;
+    }
     ++_startRunning;
     current->startMission();
     --_startRunning;

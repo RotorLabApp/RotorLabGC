@@ -406,18 +406,37 @@ public:
     /// Update Available flight modes recieved from vehicle
     virtual void updateAvailableFlightModes(FlightModeList &flightModeList) { _updateFlightModeList(flightModeList); }
 
+    /// G120: whether the retries of a flight mode request may go on. They stop when the mode the vehicle reports has
+    /// left both the mode it was in when the request began and the requested mode (RC switch, FC), or when any other
+    /// flight mode request was sent to the vehicle after this one (mode picker, joystick, remote command).
+    /// The vehicle's mode is known only from its heartbeat, so the limit is the next heartbeat plus the 100 ms poll. A
+    /// late retry must never pull the aircraft out of a mode somebody else just chose.
+    static bool modeRetryMayContinue(const QString &modeAtStart, const QString &modeNow, const QString &requested,
+                                     quint64 countAfterOwnSend, quint64 countNow);
+
 signals:
     void toolIndicatorsChanged();
     void modeIndicatorsChanged();
+
+public:
+    /// True while a takeoff, mission start or other mode wait for this aircraft is running.
+    bool modeWaitRunning(const Vehicle *vehicle) const;
 
 protected:
     /// Arms the vehicle with validation and retries
     ///     @return: true - vehicle armed, false - vehicle failed to arm
     bool _armVehicleAndValidate(Vehicle *vehicle) const;
+    /// True (and says so to the pilot) when a takeoff or mission start for this aircraft is already waiting on it.
+    bool _startAlreadyRunning(Vehicle *vehicle) const;
 
     /// Sets the vehicle to the specified flight mode with validation and retries
     ///     @return: true - vehicle in specified flight mode, false - flight mode change failed
     bool _setFlightModeAndValidate(Vehicle *vehicle, const QString &flightMode) const;
+
+    /// Sends one flight mode request. The default is Vehicle::setFlightMode. A plugin may override it to use a
+    /// different message. attempt is 0 for the first try and counts up on each retry, so an override can fall
+    /// back to the default on a later try.
+    virtual void _requestFlightMode(Vehicle *vehicle, const QString &flightMode, int attempt) const;
 
     /// returns url with latest firmware release information.
     virtual QString _getLatestVersionFileUrl(Vehicle* /*vehicle*/) const { return QString(); }

@@ -29,6 +29,14 @@ ApplicationWindow {
     id:             mainWindow
     visible:        true
 
+    // RotorLab GC (G121): bottom edge of the vehicle strip (two or more aircraft), in fly view coordinates, published by
+    // VehicleStrip.qml; 0 while there is no strip. The station's cards start below it, so nothing of ours covers
+    // the Arm, Return, Land and Hold row or an aircraft card.
+    property real   swarmStripBottom:   0
+    // Where the cards column may start, fly view coordinates: below the guided-confirm area and the vehicle strip.
+    readonly property real _cardsTop:   Math.max(ScreenTools.defaultFontPixelHeight * 9,
+                                                 swarmStripBottom > 0 ? swarmStripBottom + ScreenTools.defaultFontPixelHeight * 0.5 : 0)
+
     property bool   _utmspSendActTrigger
     property bool   _utmspStartTelemetry
 
@@ -388,7 +396,7 @@ ApplicationWindow {
         visible:                    !_guidedConfirmShowing
         anchors.horizontalCenter:   parent.horizontalCenter
         anchors.top:                parent.top
-        anchors.topMargin:          ScreenTools.toolbarHeight + ScreenTools.defaultFontPixelHeight * 9
+        anchors.topMargin:          ScreenTools.toolbarHeight + mainWindow._cardsTop
         spacing:                    ScreenTools.defaultFontPixelHeight / 2
 
         // RotorLab GC: station alert for an ARM, TKOFF or GOTO received from ATAK

@@ -7,6 +7,7 @@
  *
  ****************************************************************************/
 
+#include <QtCore/QSet>
 #include "FirmwarePlugin.h"
 #include "AutoPilotPlugin.h"
 #include "Autotune.h"
@@ -20,6 +21,7 @@
 #include "VehicleCameraControl.h"
 #include "VehicleComponent.h"
 
+#include <QtCore/QPointer>
 #include <QtCore/QRegularExpression>
 #include <QtCore/QThread>
 
@@ -236,28 +238,81 @@ const QVariantList &FirmwarePlugin::modeIndicators(const Vehicle*)
     return _modeIndicatorList;
 }
 
+namespace {
+// The mode and arming waits keep the screen alive so pause, RTL and the pilot's other commands go out at once while they run. A second
+// wait for the same aircraft started from inside the first (a second takeoff tap) is refused instead of nested. Other
+// aircraft are independent (a group start sends to several in turn).
+QSet<const Vehicle*> s_modeWaitVehicles;
+struct ModeWaitScope {
+    explicit ModeWaitScope(const Vehicle *v) : _v(v) { s_modeWaitVehicles.insert(v); }
+    ~ModeWaitScope() { s_modeWaitVehicles.remove(_v); }
+    const Vehicle *_v;
+};
+}
+
+bool FirmwarePlugin::modeWaitRunning(const Vehicle *vehicle) const
+{
+    return s_modeWaitVehicles.contains(vehicle);
+}
+
+bool FirmwarePlugin::_startAlreadyRunning(Vehicle *vehicle) const
+{
+    if (!s_modeWaitVehicles.contains(vehicle)) {
+        return false;
+    }
+    qgcApp()->showAppMessage(tr("A takeoff or start is already waiting on this aircraft. This second request was not sent. If the aircraft does not respond, use the RC."));
+    return true;
+}
+
 bool FirmwarePlugin::_armVehicleAndValidate(Vehicle *vehicle) const
 {
     if (vehicle->armed()) {
         return true;
     }
+    if (s_modeWaitVehicles.contains(vehicle)) {
+        return false;
+    }
+    ModeWaitScope waitScope(vehicle);
+    QPointer<Vehicle> v(vehicle);
 
     bool vehicleArmed = false;
 
     // Only try arming the vehicle a single time. Doing retries on arming with a delay can lead to safety issues.
     vehicle->setArmed(true, false /* showError */);
+    const quint64 countAtArm = vehicle->flightModeRequestCount();
 
     // Wait 1500 msecs for vehicle to arm (waiting for the next heartbeat)
     for (int i = 0; i < 15; i++) {
-        if (vehicle->armed()) {
+        if (!v) {
+            break;
+        }
+        if (v->armed()) {
             vehicleArmed = true;
             break;
         }
         QThread::msleep(100);
-        QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
+        QCoreApplication::processEvents(QEventLoop::AllEvents);     // G121: pilot commands are never held back
+        if (v && (v->flightModeRequestCount() != countAtArm)) {
+            return false;   // the pilot asked for something else while we waited: do not go on to takeoff
+        }
     }
 
     return vehicleArmed;
+}
+
+void FirmwarePlugin::_requestFlightMode(Vehicle *vehicle, const QString &flightMode, int attempt) const
+{
+    Q_UNUSED(attempt);
+    vehicle->setFlightMode(flightMode);
+}
+
+bool FirmwarePlugin::modeRetryMayContinue(const QString &modeAtStart, const QString &modeNow, const QString &requested,
+                                          quint64 countAfterOwnSend, quint64 countNow)
+{
+    if (countNow != countAfterOwnSend) {
+        return false;   // somebody else asked for a mode after this request was sent
+    }
+    return (modeNow == modeAtStart) || (modeNow == requested);
 }
 
 bool FirmwarePlugin::_setFlightModeAndValidate(Vehicle *vehicle, const QString &flightMode) const
@@ -266,28 +321,70 @@ bool FirmwarePlugin::_setFlightModeAndValidate(Vehicle *vehicle, const QString &
         return true;
     }
 
+    if (s_modeWaitVehicles.contains(vehicle)) {
+        // A pilot's RTL, Land or pause that arrives while a wait runs: send it once and skip the wait. The send is
+        // counted, so the wait that is running ends at its next poll. Never drop it.
+        _requestFlightMode(vehicle, flightMode, 0);
+        return false;
+    }
+    ModeWaitScope waitScope(vehicle);
+    QPointer<Vehicle> v(vehicle);
+    const QString modeAtStart = vehicle->flightMode();
     bool flightModeChanged = false;
+    bool superseded = false;
+    bool newerRequest = false;   // another mode-affecting command was sent after ours: never a success
+
+    // A heartbeat that shows any mode other than where we started or where we are going means somebody else moved
+    // the aircraft (RC switch, FC); latch it even if the mode comes back before the next poll.
+    bool otherModeSeen = false;
+    const QMetaObject::Connection watch = QObject::connect(vehicle, &Vehicle::flightModeChanged, vehicle,
+        [&otherModeSeen, &modeAtStart, &flightMode](const QString &mode) {
+            if ((mode != modeAtStart) && (mode != flightMode)) {
+                otherModeSeen = true;
+            }
+        });
 
     // We try 3 times
-    for (int retries = 0; retries < 3; retries++) {
-        vehicle->setFlightMode(flightMode);
+    for (int retries = 0; (retries < 3) && !superseded; retries++) {
+        if (!v) {
+            break;
+        }
+        _requestFlightMode(v, flightMode, retries);
+        const quint64 countAfterOwnSend = v->flightModeRequestCount();
 
         // Wait for vehicle to return flight mode
         for (int i = 0; i < 13; i++) {
-            if (vehicle->flightMode() == flightMode) {
+            if (v->flightMode() == flightMode) {
                 flightModeChanged = true;
                 break;
             }
             QThread::msleep(100);
-            QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
+            QCoreApplication::processEvents(QEventLoop::AllEvents);     // G121: pilot commands are never held back
+            if (!v) {
+                superseded = true;
+                break;
+            }
+            if (v->flightModeRequestCount() != countAfterOwnSend) {
+                newerRequest = true;
+            }
+            if (otherModeSeen || !modeRetryMayContinue(modeAtStart, v->flightMode(), flightMode, countAfterOwnSend, v->flightModeRequestCount())) {
+                superseded = true;
+                break;
+            }
         }
 
+        // The confirming heartbeat can arrive in the last wait: do not send another request after it, and a stopped
+        // retry that ended in the requested mode is a success.
+        if (!flightModeChanged && !newerRequest && v && (v->flightMode() == flightMode)) {   // G128: a stop that ended in the requested mode is a success, unless a newer command is in flight
+            flightModeChanged = true;
+        }
         if (flightModeChanged) {
             break;
         }
     }
 
-    return flightModeChanged;
+    QObject::disconnect(watch);
+    return flightModeChanged && !newerRequest;   // G128: callers arm on true; a newer command in flight means do not
 }
 
 

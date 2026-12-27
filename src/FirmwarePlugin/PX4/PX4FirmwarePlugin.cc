@@ -21,6 +21,7 @@
 #include "Vehicle.h"
 
 #include <QDebug>
+#include <QSettings>
 #include <QString>
 
 #include "px4_custom_mode.h"
@@ -140,6 +141,56 @@ QString PX4FirmwarePlugin::flightMode(uint8_t base_mode, uint32_t custom_mode) c
     }
 
     return flightMode;
+}
+
+void PX4FirmwarePlugin::px4DoSetModeParams(uint32_t custom_mode, float *main_mode, float *sub_mode)
+{
+    px4_custom_mode mode;
+    mode.data = custom_mode;
+    *main_mode = static_cast<float>(mode.main_mode);
+    *sub_mode = static_cast<float>(mode.sub_mode);
+}
+
+bool PX4FirmwarePlugin::modeNeedsStockPath(uint32_t custom_mode)
+{
+    switch (static_cast<PX4CustomMode::Mode>(custom_mode)) {
+    case PX4CustomMode::RATTITUDE: case PX4CustomMode::SIMPLE: case PX4CustomMode::POSCTL_ORBIT:
+    case PX4CustomMode::AUTO_READY: case PX4CustomMode::AUTO_RTGS:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool PX4FirmwarePlugin::doSetModeEnabled()
+{
+    return QSettings().value(QStringLiteral("RotorLab/px4DoSetMode"), false).toBool();
+}
+
+void PX4FirmwarePlugin::_requestFlightMode(Vehicle *vehicle, const QString &flightMode, int attempt) const
+{
+    // The last retry always uses the stock SET_MODE path, so a PX4 build that ignores DO_SET_MODE still changes mode.
+    if (!doSetModeEnabled() || (attempt >= 2)) {
+        FirmwarePlugin::_requestFlightMode(vehicle, flightMode, attempt);
+        return;
+    }
+
+    uint8_t base_mode = 0;
+    uint32_t custom_mode = 0;
+    // PX4 1.17 accepts but never enters Rattitude, Simple, Orbit, Ready and Return to Groundstation through DO_SET_MODE:
+    // those go the stock way.
+    if (!setFlightMode(flightMode, &base_mode, &custom_mode) || modeNeedsStockPath(custom_mode)) {
+        FirmwarePlugin::_requestFlightMode(vehicle, flightMode, attempt);
+        return;
+    }
+
+    float mainMode = 0;
+    float subMode = 0;
+    px4DoSetModeParams(custom_mode, &mainMode, &subMode);
+    // No error popup here: the 1.3 s retry would show "Waiting on previous response" for a slow first ack, and
+    // the last try uses the stock path anyway.
+    vehicle->sendMavCommand(vehicle->defaultComponentId(), MAV_CMD_DO_SET_MODE, false,
+                            static_cast<float>(MAV_MODE_FLAG_CUSTOM_MODE_ENABLED), mainMode, subMode);
 }
 
 bool PX4FirmwarePlugin::setFlightMode(const QString& flightMode, uint8_t* base_mode, uint32_t* custom_mode) const
@@ -340,6 +391,9 @@ void PX4FirmwarePlugin::_mavCommandResult(int vehicleId, int component, int comm
 
 void PX4FirmwarePlugin::guidedModeTakeoff(Vehicle* vehicle, double takeoffAltRel) const
 {
+    if (_startAlreadyRunning(vehicle)) {
+        return;
+    }
     double vehicleAltitudeAMSL = vehicle->altitudeAMSL()->rawValue().toDouble();
     if (qIsNaN(vehicleAltitudeAMSL)) {
         qgcApp()->showAppMessage(tr("Unable to takeoff, vehicle position not known."));
@@ -575,6 +629,9 @@ void PX4FirmwarePlugin::guidedModeChangeHeading(Vehicle* vehicle, const QGeoCoor
 
 void PX4FirmwarePlugin::startTakeoff(Vehicle* vehicle) const
 {
+    if (_startAlreadyRunning(vehicle)) {
+        return;
+    }
     if (_setFlightModeAndValidate(vehicle, takeOffFlightMode())) {
         if (!_armVehicleAndValidate(vehicle)) {
             qgcApp()->showAppMessage(tr("Unable to start takeoff: Vehicle rejected arming."));
@@ -587,6 +644,9 @@ void PX4FirmwarePlugin::startTakeoff(Vehicle* vehicle) const
 
 void PX4FirmwarePlugin::startMission(Vehicle* vehicle) const
 {
+    if (_startAlreadyRunning(vehicle)) {
+        return;
+    }
     if (_setFlightModeAndValidate(vehicle, missionFlightMode())) {
         if (!_armVehicleAndValidate(vehicle)) {
             qgcApp()->showAppMessage(tr("Unable to start mission: Vehicle rejected arming."));
