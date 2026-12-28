@@ -17,6 +17,7 @@ private slots:
     void cleanup() override;
 
     void _withoutCapabilityOneStreamAsBefore();
+    void _sessionSurvivesItsTransportBeingDeletedFirst();
     void _streamPerAircraftWithVehicleAndFlight();
     void _aircraftIdPatchedNeverVehicle();
     void _nameChangeWhileDisarmedRestarts();

@@ -28,6 +28,16 @@ if(QGC_CUSTOM_BUILD)
         Custom/CredentialTest.h
         Custom/DjiLogSyncTest.cc
         Custom/DjiLogSyncTest.h
+        Custom/DjiRouteExportTest.cc
+        Custom/DjiRouteExportTest.h
+        Custom/FenceEditorLogicTest.cc
+        Custom/FenceEditorPictureTest.cc
+        Custom/FenceEditorPictureTest.h
+        Custom/FenceEditorLogicTest.h
+        Custom/FenceLogicTest.cc
+        Custom/FenceLogicTest.h
+        Custom/ProvisionSignLogicTest.cc
+        Custom/ProvisionSignLogicTest.h
         Custom/FleetEnrollTest.cc
         Custom/FleetEnrollTest.h
         Custom/LogCollectPolicyTest.cc
@@ -55,6 +65,8 @@ if(QGC_CUSTOM_BUILD)
         Custom/RotorLabSpoolTest.h
         Custom/RunGuardTest.cc
         Custom/RunGuardTest.h
+        Custom/FleetChecklistsTest.cc
+        Custom/FleetChecklistsTest.h
         Custom/SwarmControlTest.cc
         Custom/SwarmControlTest.h
         Custom/SwarmGroupPullTest.cc
@@ -148,6 +160,11 @@ endfunction()
 if(QGC_CUSTOM_BUILD)
     add_qgc_test(CredentialTest)
     add_qgc_test(DjiLogSyncTest)
+    add_qgc_test(FenceLogicTest)
+    add_qgc_test(FenceEditorLogicTest)
+    add_qgc_test(FenceEditorPictureTest)
+    add_qgc_test(ProvisionSignLogicTest)
+    add_qgc_test(DjiRouteExportTest)
     add_qgc_test(FleetEnrollTest)
     add_qgc_test(LicenseLinkGateTest)
     add_qgc_test(LicenseRecheckTest)

@@ -86,6 +86,16 @@ public:
     /// lists the same obligation twice. See RotorLabRoster::readinessFor().
     void getWorkorders(Handler done);
 
+    // --- setup bundle signature (A339) ---
+    //
+    // A ground station's Device Key only. The bundle is sent as base64 of its exact bytes; the person submits it in
+    // their own browser. RlProvision (src/ai/ProvisionSignLogic) reads the answers.
+
+    /// POST /api/v1/aircraft/{assetId}/provision-signature: start a request.
+    void postProvisionSignature(int assetId, const QJsonObject &body, Handler done);
+    /// GET /api/v1/aircraft/{assetId}/provision-signature?request_id=: poll, and collect the statement once.
+    void getProvisionSignature(int assetId, const QString &requestId, Handler done);
+
     // --- DJI flight log sync (RotorLab 3.27.0; G115) ---
     //
     // These routes take a Device Key that names the `logsync` area.

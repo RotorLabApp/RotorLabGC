@@ -20,6 +20,7 @@
 #include "RallyPointManager.h"
 #include "SysidLinkGuard.h"
 #include "Vehicle.h"
+#include "VehicleLinkManager.h"
 
 #include <cmath>
 #include <functional>
@@ -202,8 +203,38 @@ constexpr double kLon0 = 8.0;
 
 // ---------------------------------------------------------------- set up
 
+void SwarmPlanningTest::_startLagProbe()
+{
+    if (_lagTimer) {
+        return;
+    }
+    _lagTimer = new QTimer(this);
+    _lagTimer->setInterval(50);
+    _lagClock.start();
+    _lagLast = 0;
+    _lagMax = 0;
+    _lagAt = 0;
+    connect(_lagTimer, &QTimer::timeout, this, [this] {
+        const qint64 now = _lagClock.elapsed();
+        if (now - _lagLast > _lagMax) {
+            _lagMax = now - _lagLast;
+            _lagAt = now;
+        }
+        _lagLast = now;
+    });
+    _lagTimer->start();
+}
+
+QString SwarmPlanningTest::_lagReport() const
+{
+    return QStringLiteral("longest block of the test thread's event loop since the aircraft started: %1 ms (at %2 ms of %3 ms)")
+        .arg(_lagMax).arg(_lagAt).arg(_lagClock.isValid() ? _lagClock.elapsed() : 0);
+}
+
 void SwarmPlanningTest::cleanup()
 {
+    delete _lagTimer;
+    _lagTimer = nullptr;
     MultiVehicleManager::instance()->deselectAllVehicles();
     for (const SharedLinkInterfacePtr &link : _links) {
         if (link) {
@@ -257,6 +288,7 @@ bool SwarmPlanningTest::_waitReady(Vehicle *v) const
 
 bool SwarmPlanningTest::_startAircraft(int count)
 {
+    _startLagProbe();
     while (_links.size() < count) {
         const SharedLinkInterfacePtr link = _startMock(QStringLiteral("G117 mock %1").arg(_links.size() + 1), true);
         if (!link) {
@@ -301,7 +333,8 @@ bool SwarmPlanningTest::_uploadAndRead(SwarmPlanning &sp, const QList<Vehicle *>
         }
         const QString why = sp.upload(v->id());
         if (!why.isEmpty()) {
-            qWarning() << "upload refused:" << why;
+            qWarning() << "upload refused:" << why << _lagReport()
+                       << "communicationLost:" << (v->vehicleLinkManager() && v->vehicleLinkManager()->communicationLost());
             return false;
         }
     }

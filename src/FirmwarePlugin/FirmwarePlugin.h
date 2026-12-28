@@ -9,6 +9,8 @@
 
 #pragma once
 
+#include <memory>
+
 #include <QtCore/QList>
 #include <QtCore/QString>
 #include <QtCore/QVariantList>
@@ -418,6 +420,33 @@ public:
     /// accepted, a guided goto after a mode change) goes on only while no other flight mode request was sent after the
     /// command it follows. Otherwise the pilot's newer command stands and the follow-up is dropped.
     static bool followUpMayContinue(quint64 countAfterOwnSend, quint64 countNow) { return countAfterOwnSend == countNow; }
+
+    /// G131: GC's own request counter does not see the transmitter, another station or the aircraft itself. From the
+    /// send until the answer, watch the heartbeat: a flight mode that is neither the one the aircraft was in nor the one
+    /// asked for, or a disarm, means somebody else decided, and the follow-up step is dropped.
+    /// Once the asked mode has been seen (askedSeen), ANY other mode is an intervention, the starting one included: a pilot
+    /// who takes the starting mode back on the transmitter has decided. Before that, the starting mode is just the
+    /// heartbeat not having changed yet.
+    static bool modeChangeIsIntervention(const QString &modeNow, const QString &modeAtStart, const QString &modeAsked,
+                                         bool askedSeen = false)
+    {
+        if (modeNow == modeAsked) {
+            return false;
+        }
+        return askedSeen || (modeNow != modeAtStart);
+    }
+    static bool armedChangeIsIntervention(bool armedNow) { return !armedNow; }
+
+    struct Intervention
+    {
+        bool seen = false;
+        bool askedSeen = false;     ///< the asked mode has shown up in a heartbeat
+        QMetaObject::Connection modeConnection;
+        QMetaObject::Connection armedConnection;
+        ~Intervention();
+    };
+    /// Starts watching now; the watch ends when the last copy of the returned pointer goes away.
+    static std::shared_ptr<Intervention> watchForIntervention(Vehicle *vehicle, const QString &modeAsked);
 
 signals:
     void toolIndicatorsChanged();

@@ -194,6 +194,14 @@ set(CUSTOM_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/rotorlab/RotorLabConnector.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/rotorlab/DjiLogSync.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/src/rotorlab/DjiLogSync.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ai/FenceEditorController.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ai/FenceEditorController.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ai/FenceEditorLogic.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ai/FenceEditorLogic.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ai/FenceLogic.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ai/FenceLogic.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ai/ProvisionSignLogic.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ai/ProvisionSignLogic.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/swarm/SwarmControl.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/src/swarm/SwarmControl.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/swarm/SwarmPolicy.cc
@@ -402,6 +410,7 @@ endif()
 
 set(CUSTOM_INCLUDE_DIRECTORIES
     ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ai
     ${CMAKE_CURRENT_SOURCE_DIR}/src/net
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tak
     ${CMAKE_CURRENT_SOURCE_DIR}/src/license

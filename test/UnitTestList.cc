@@ -18,6 +18,11 @@
 #include "ConnectorIntegrationTest.h"
 #include "CredentialTest.h"
 #include "DjiLogSyncTest.h"
+#include "FenceEditorLogicTest.h"
+#include "FenceEditorPictureTest.h"
+#include "FenceLogicTest.h"
+#include "ProvisionSignLogicTest.h"
+#include "DjiRouteExportTest.h"
 #include "FleetEnrollTest.h"
 #include "LicenseLinkGateTest.h"
 #include "LicenseRecheckTest.h"
@@ -37,6 +42,7 @@
 #include "RunGuardTest.h"
 #include "SwarmControlTest.h"
 #include "SwarmPlanningTest.h"
+#include "FleetChecklistsTest.h"
 #include "SwarmGroupPullTest.h"
 #include "SwarmVideoTest.h"
 #include "TakEnrollWireTest.h"
@@ -196,6 +202,11 @@ int runTests(bool stress, QStringView unitTestOptions)
     UT_REGISTER_TEST_STANDALONE(ConnectorIntegrationTest)
     UT_REGISTER_TEST(CredentialTest)
     UT_REGISTER_TEST(DjiLogSyncTest)
+    UT_REGISTER_TEST(FenceLogicTest)
+    UT_REGISTER_TEST(FenceEditorLogicTest)
+    UT_REGISTER_TEST(FenceEditorPictureTest)
+    UT_REGISTER_TEST(ProvisionSignLogicTest)
+    UT_REGISTER_TEST(DjiRouteExportTest)
     UT_REGISTER_TEST(FleetEnrollTest)
     UT_REGISTER_TEST(LicenseLinkGateTest)
     UT_REGISTER_TEST(LicenseRecheckTest)
@@ -214,6 +225,7 @@ int runTests(bool stress, QStringView unitTestOptions)
     UT_REGISTER_TEST(RotorLabSpoolTest)
     UT_REGISTER_TEST(RunGuardTest)
     UT_REGISTER_TEST(SwarmControlTest)
+    UT_REGISTER_TEST(FleetChecklistsTest)
     UT_REGISTER_TEST(SwarmPlanningTest)
     UT_REGISTER_TEST(SwarmGroupPullTest)
     UT_REGISTER_TEST(SwarmVideoTest)

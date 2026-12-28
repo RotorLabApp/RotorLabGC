@@ -29,6 +29,7 @@
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonObject>
 #include <QtCore/QObject>
+#include <QtCore/QSet>
 #include <QtCore/QTimer>
 #include <QtCore/QVariantList>
 
@@ -64,6 +65,8 @@ public:
     void file(const QJsonObject &run);
 
     int  outboxCount() const;
+    /// Checklists the server refused: kept on this station, never sent again (G130).
+    int  refusedCount() const;
 
 signals:
     void templatesChanged();
@@ -77,9 +80,11 @@ private:
     void _send(const QJsonObject &run, bool fromOutbox);
     void _enqueue(const QJsonObject &run);
     void _dropFromOutbox(const QString &externalRef);
+    void _markRefused(const QString &externalRef, const QString &why);
 
     FleetClient *_client = nullptr;
     QJsonArray   _templates;
     QString      _source;
     QTimer       _outboxTimer;      ///< 60 s
+    QSet<QString> _inFlight;        ///< external_refs being sent now (G130)
 };

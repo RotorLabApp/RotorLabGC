@@ -127,12 +127,19 @@ void FleetChecklists::_send(const QJsonObject &run, bool fromOutbox)
         emit logMessage(QStringLiteral("refusing to file a checklist without its run references"));
         return;
     }
+    // G130: the checklist is on disk BEFORE it is sent, as flights are. The copy goes when the server has answered.
+    // Closing GC in the middle of a send then loses nothing: the next start sends it again, and the same
+    // external_ref makes that one record, not two.
+    if (!fromOutbox) {
+        _enqueue(run);      // replaces an earlier copy of the same run, and with it any "refused" mark
+    }
     if (!_client || !FleetStore::enrolled()) {
-        if (!fromOutbox) {
-            _enqueue(run);
-        }
         return;
     }
+    if (_inFlight.contains(ref)) {
+        return;     // the retry timer must not send a copy that is already on its way
+    }
+    _inFlight.insert(ref);
 
     QJsonObject body;
     for (const QString &field : {QStringLiteral("external_ref"), QStringLiteral("template_id"),
@@ -145,12 +152,11 @@ void FleetChecklists::_send(const QJsonObject &run, bool fromOutbox)
     const QString path = QStringLiteral("/api/gc/v1/flights/%1/checklists")
         .arg(QString::fromUtf8(QUrl::toPercentEncoding(flightRef)));
     _client->post(path, body,
-                  [this, run, ref, fromOutbox](const FleetReply &r) {
+                  [this, run, ref](const FleetReply &r) {
+        _inFlight.remove(ref);
         if (r.netOk && r.status >= 200 && r.status < 300) {
             emit logMessage(QStringLiteral("checklist %1 filed").arg(ref));
-            if (fromOutbox) {
-                _dropFromOutbox(ref);
-            }
+            _dropFromOutbox(ref);
             for (const QJsonValue &w : r.body.value(QStringLiteral("warnings")).toArray()) {
                 emit logMessage(QStringLiteral("Fleet Server warning: %1").arg(w.toString()));
             }
@@ -159,18 +165,15 @@ void FleetChecklists::_send(const QJsonObject &run, bool fromOutbox)
         if (r.status == 400) {
             // Our bug, not a transport problem. Queuing it would retry a
             // malformed request for ever.
-            emit logMessage(QStringLiteral("the Fleet Server refused checklist %1: %2")
-                                .arg(ref, r.error));
-            if (fromOutbox) {
-                _dropFromOutbox(ref);
-            }
+            // Kept, not sent again: a checklist is the pilot's record and must not vanish. The pilot is told why.
+            const QString why = r.body.value(QStringLiteral("error")).toString().isEmpty() ? r.error : r.body.value(QStringLiteral("error")).toString();
+            _markRefused(ref, why);
+            emit logMessage(QStringLiteral("the Fleet Server refused checklist %1 and it was NOT filed: %2. It is kept on this station and will not be sent again.")
+                                .arg(ref, why));
             return;
         }
         // Anything else - unreachable, not started, 5xx - is worth another go.
-        // A checklist is a record, not a live picture: it is still true later.
-        if (!fromOutbox) {
-            _enqueue(run);
-        }
+        // A checklist is a record, not a live picture: it is still true later. It is already in the outbox.
     });
 }
 
@@ -192,8 +195,34 @@ void FleetChecklists::_enqueue(const QJsonObject &run)
         box.removeAt(0);
     }
     FleetStore::setOutboxJson(QJsonDocument(box).toJson(QJsonDocument::Compact));
-    emit logMessage(QStringLiteral("checklist %1 queued; it will be filed when the link is back").arg(ref));
+    emit logMessage(QStringLiteral("checklist %1 kept on this station until the server has answered").arg(ref));
     emit outboxChanged();
+}
+
+void FleetChecklists::_markRefused(const QString &externalRef, const QString &why)
+{
+    QJsonArray box = QJsonDocument::fromJson(FleetStore::outboxJson()).array();
+    for (int i = 0; i < box.size(); ++i) {
+        QJsonObject o = box.at(i).toObject();
+        if (o.value(QStringLiteral("external_ref")).toString() == externalRef) {
+            o.insert(QStringLiteral("refused_reason"), why);
+            box[i] = o;
+            FleetStore::setOutboxJson(QJsonDocument(box).toJson(QJsonDocument::Compact));
+            emit outboxChanged();
+            return;
+        }
+    }
+}
+
+int FleetChecklists::refusedCount() const
+{
+    int n = 0;
+    for (const QJsonValue &v : QJsonDocument::fromJson(FleetStore::outboxJson()).array()) {
+        if (v.toObject().contains(QStringLiteral("refused_reason"))) {
+            ++n;
+        }
+    }
+    return n;
 }
 
 void FleetChecklists::_dropFromOutbox(const QString &externalRef)
@@ -221,6 +250,9 @@ void FleetChecklists::_retryOutbox()
     }
     const QJsonArray box = QJsonDocument::fromJson(FleetStore::outboxJson()).array();
     for (const QJsonValue &v : box) {
+        if (v.toObject().contains(QStringLiteral("refused_reason"))) {
+            continue;       // the server refused it: kept for the pilot, never sent again
+        }
         // Same external_ref as the first attempt, so this corrects in place
         // rather than filing a second copy.
         _send(v.toObject(), true);

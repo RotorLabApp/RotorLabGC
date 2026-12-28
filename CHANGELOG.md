@@ -2,6 +2,15 @@
 
 RotorLab GC is built on QGroundControl. RotorLab's releases come first; the history inherited from upstream QGroundControl follows, unchanged, under [Upstream QGroundControl history](#upstream-qgroundcontrol-history).
 
+## [RotorLab GC] 5.9.0
+
+RotorLab GC is a modified version of QGroundControl. Changes since 5.8.0:
+
+- **Fixed**: on PX4, an answer from the aircraft that arrived late could undo a flight mode the pilot had just chosen on the transmitter or on another station. After a takeoff request GC could still send the arm command, and after a pause GC could still send the altitude change. GC now drops those follow-up steps when the flight mode changed to something nobody at this station asked for, or when the aircraft was disarmed, while GC was waiting, and it tells the pilot which step was not sent.
+- **Fixed**: with the Fleet Connector, a checklist is now saved on the station before it is sent and stays there until the Fleet Server accepts it, so a closed program or a lost connection no longer loses it. A checklist the server refuses is kept, not sent again, and the connector log says that it was not filed and why.
+- **Fixed**: GC could crash while closing, after the window was gone, because the live video relay's session called into a transport that was already deleted.
+- **Before you upgrade**: the PX4 fix was tested against a simulated PX4 aircraft, with a second MAVLink source standing in for the transmitter; nothing was tried on a real aircraft. A mode change in the last heartbeat before the answer is not seen yet, and a disarm while the aircraft is already disarmed shows nothing on the link, so after a takeoff GC reports a changed flight mode only.
+
 ## [RotorLab GC] 5.8.0
 
 RotorLab GC is a modified version of QGroundControl. Changes since 5.7.0:

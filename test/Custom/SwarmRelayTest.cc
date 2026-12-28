@@ -227,6 +227,23 @@ void SwarmRelayTest::cleanup()
 
 // A server without "video_vehicle" keeps today's one stream, and its requests
 // carry neither `vehicle` nor `aircraft_id`.
+// G129: VideoRelay makes the transport first and the session second, both as its children, and Qt deletes children in that
+// order, so at close the transport is gone when the session's destructor runs. The session must not call into it then
+// (this crashed GC while closing).
+void SwarmRelayTest::_sessionSurvivesItsTransportBeingDeletedFirst()
+{
+    QObject owner;
+    FleetLiveTransport *const transport = new FleetLiveTransport(&owner);
+    LiveSession *const session = new LiveSession(transport, &owner);
+    QVERIFY(session != nullptr);
+    delete transport;                                // what ~QObject does first, to the owner's children
+    QVERIFY(session->serverLabel().isEmpty());       // no call into the deleted transport
+    // and the whole teardown, in the owner's order, ends cleanly
+    QObject *owner2 = new QObject;
+    new LiveSession(new FleetLiveTransport(owner2), owner2);
+    delete owner2;
+}
+
 void SwarmRelayTest::_withoutCapabilityOneStreamAsBefore()
 {
     const QStringList can = {QStringLiteral("video_vehicle")};

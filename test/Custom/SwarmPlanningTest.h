@@ -1,5 +1,8 @@
 #pragma once
 
+#include <QtCore/QElapsedTimer>
+#include <QtCore/QTimer>
+
 #include "UnitTest.h"
 
 #include "LinkInterface.h"
@@ -82,4 +85,12 @@ private:
     bool _waitReady(Vehicle *vehicle) const;
 
     QList<SharedLinkInterfacePtr> _links;
+    // Diagnostic only: how long the test thread's event loop was blocked (a stalled machine looks like a lost link).
+    void _startLagProbe();
+    QString _lagReport() const;
+    QTimer *_lagTimer = nullptr;
+    QElapsedTimer _lagClock;
+    qint64 _lagLast = 0;
+    qint64 _lagMax = 0;
+    qint64 _lagAt = 0;
 };

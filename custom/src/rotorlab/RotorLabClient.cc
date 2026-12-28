@@ -149,3 +149,15 @@ QNetworkReply *RotorLabClient::postDjiLog(const QString &query, const QString &f
     return postFile(QStringLiteral("/api/v1/logs?") + query, filePath, std::move(done),
                     std::move(progress));
 }
+
+void RotorLabClient::postProvisionSignature(int assetId, const QJsonObject &body, Handler done)
+{
+    post(QStringLiteral("/api/v1/aircraft/%1/provision-signature").arg(assetId), body, std::move(done), 30000);
+}
+
+void RotorLabClient::getProvisionSignature(int assetId, const QString &requestId, Handler done)
+{
+    get(QStringLiteral("/api/v1/aircraft/%1/provision-signature?request_id=%2")
+            .arg(assetId).arg(QString::fromLatin1(QUrl::toPercentEncoding(requestId))),
+        std::move(done), 15000);
+}

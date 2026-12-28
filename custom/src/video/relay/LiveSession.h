@@ -66,6 +66,7 @@
 
 #include <QtCore/QList>
 #include <QtCore/QObject>
+#include <QtCore/QPointer>
 #include <QtCore/QTimer>
 
 #include <deque>
@@ -187,7 +188,7 @@ private:
     void _enforceBacklog();
     QString _path(const QString &tail = QString()) const;
 
-    LiveTransport *_transport = nullptr;
+    QPointer<LiveTransport> _transport;   // G129: the transport can be deleted first (a sibling child of the owner), so never a raw pointer
     State _state = State::Idle;
     QString _stopReason;
     QString _camera = QStringLiteral("main");

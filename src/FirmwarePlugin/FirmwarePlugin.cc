@@ -585,3 +585,32 @@ FirmwarePluginInstanceData::CommandSupportedResult FirmwarePluginInstanceData::g
 
     return MAV_CMD_supported.value(cmd, CommandSupportedResult::UNKNOWN);
 }
+
+FirmwarePlugin::Intervention::~Intervention()
+{
+    QObject::disconnect(modeConnection);
+    QObject::disconnect(armedConnection);
+}
+
+std::shared_ptr<FirmwarePlugin::Intervention> FirmwarePlugin::watchForIntervention(Vehicle *vehicle, const QString &modeAsked)
+{
+    auto watch = std::make_shared<Intervention>();
+    Intervention *w = watch.get();           // the connections die with the watch, so the raw pointer never outlives it
+    const QString modeAtStart = vehicle->flightMode();
+    w->modeConnection = QObject::connect(vehicle, &Vehicle::flightModeChanged, vehicle,
+        [w, modeAtStart, modeAsked](const QString &mode) {
+            if (modeChangeIsIntervention(mode, modeAtStart, modeAsked, w->askedSeen)) {
+                w->seen = true;
+            }
+            if (mode == modeAsked) {
+                w->askedSeen = true;
+            }
+        });
+    w->armedConnection = QObject::connect(vehicle, &Vehicle::armedChanged, vehicle,
+        [w](bool armed) {
+            if (armedChangeIsIntervention(armed)) {
+                w->seen = true;
+            }
+        });
+    return watch;
+}

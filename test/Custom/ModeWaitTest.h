@@ -51,6 +51,8 @@ private slots:
     // G128 audit: a step that follows a command's answer is dropped when the pilot sent another flight mode request meanwhile
     void _followUpRuleOnRequestCount();
     void _repositionAndPauseCountAsModeRequests();
+    void _interventionRules();
+    void _interventionSequences();
     void _duplicatePauseWithAltitudeIsRefusedWithoutHarm();
     void _px4TakeoffAnswerArmsWhenNothingInterrupts();
     void _px4TakeoffAnswerDoesNotArmAfterPilotRtl();

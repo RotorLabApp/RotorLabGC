@@ -989,3 +989,49 @@ void ModeWaitTest::_disarmSupersedesAPendingArm()
 {
     _stopOverPendingArm(false);
 }
+
+// G131: the rules that decide whether the transmitter (or another station, or the aircraft) took over while GC waited.
+void ModeWaitTest::_interventionRules()
+{
+    const QString start = QStringLiteral("Position");
+    const QString asked = QStringLiteral("Hold");
+    // nothing intervened: the mode before the send, or the one asked for
+    QVERIFY(!FirmwarePlugin::modeChangeIsIntervention(start, start, asked));
+    QVERIFY(!FirmwarePlugin::modeChangeIsIntervention(asked, start, asked));
+    // RC Return during a pause with an altitude change: any other mode drops the follow-up
+    QVERIFY(FirmwarePlugin::modeChangeIsIntervention(QStringLiteral("Return"), start, asked));
+    QVERIFY(FirmwarePlugin::modeChangeIsIntervention(QStringLiteral("Land"), start, asked));
+    QVERIFY(FirmwarePlugin::modeChangeIsIntervention(QStringLiteral("Manual"), start, asked));
+    // G131 (pm, m9643): the asked mode was seen, then the pilot takes the STARTING mode back on the transmitter: that is
+    // an intervention too (Position, pause -> Hold seen, RC back to Position; or Takeoff seen, RC back to Position)
+    QVERIFY(FirmwarePlugin::modeChangeIsIntervention(start, start, asked, true));
+    QVERIFY(!FirmwarePlugin::modeChangeIsIntervention(asked, start, asked, true));
+    QVERIFY(FirmwarePlugin::modeChangeIsIntervention(QStringLiteral("Return"), start, asked, true));
+    // a disarm after a takeoff; arming is not an intervention
+    QVERIFY(FirmwarePlugin::armedChangeIsIntervention(false));
+    QVERIFY(!FirmwarePlugin::armedChangeIsIntervention(true));
+}
+
+void ModeWaitTest::_interventionSequences()
+{
+    // The same rule as the watch applies it, one heartbeat at a time.
+    const auto run = [](const QStringList &heartbeats, const QString &start, const QString &asked) {
+        bool seen = false, askedSeen = false;
+        for (const QString &m : heartbeats) {
+            if (FirmwarePlugin::modeChangeIsIntervention(m, start, asked, askedSeen)) {
+                seen = true;
+            }
+            if (m == asked) {
+                askedSeen = true;
+            }
+        }
+        return seen;
+    };
+    const QString pos = QStringLiteral("Position"), hold = QStringLiteral("Hold"), takeoff = QStringLiteral("Takeoff");
+    QVERIFY(!run({hold}, pos, hold));                                   // pause, answer late: nothing else happened
+    QVERIFY(run({hold, pos}, pos, hold));                               // back to the starting mode after the pause
+    QVERIFY(run({QStringLiteral("Return")}, pos, hold));                // RC Return during the pause
+    QVERIFY(!run({takeoff}, pos, takeoff));
+    QVERIFY(run({takeoff, pos}, pos, takeoff));                         // back to Position after the takeoff was seen
+    QVERIFY(run({takeoff, QStringLiteral("Return")}, pos, takeoff));
+}

@@ -26,6 +26,7 @@
 #include "rotorlab/DjiLogSync.h"
 #include "rotorlab/RotorLabConnector.h"
 #include "rotorlab/FlightWatcher.h"
+#include "ai/FenceEditorController.h"
 #include "swarm/SwarmControl.h"
 #include "swarm/SwarmGroupPull.h"
 #include "swarm/SwarmPlanning.h"
@@ -86,7 +87,7 @@ void CustomPlugin::wireLinkGate(LicenseManager *license, LinkManager *links)
 
 void CustomPlugin::cleanup()
 {
-    if (_qmlEngine) {
+    if (_qmlEngine) {      // QPointer: a test may have deleted the engine; the app deletes it after cleanup (QGCApplication.cc:759)
         _qmlEngine->removeUrlInterceptor(_selector);
     }
     delete _selector;
@@ -129,6 +130,8 @@ QQmlApplicationEngine *CustomPlugin::createQmlApplicationEngine(QObject *parent)
         return RotorLabConnector::instance()->resolvedAssetName(sysid);
     });
     _qmlEngine->rootContext()->setContextProperty(QStringLiteral("SwarmControl"), SwarmControl::instance());
+    // G124: the fence and boundary editor, as `FenceEditor` (off unless its setting is on).
+    _qmlEngine->rootContext()->setContextProperty(QStringLiteral("FenceEditor"), FenceEditorController::instance());
     // G117: swarm planning in the Plan view (a plan per aircraft, upload per
     // aircraft, the upload summary with a spacing re-check, and start), as
     // `SwarmPlanning`. Shown only with two or more aircraft connected.

@@ -126,6 +126,14 @@ ListModel {
     }
 
     ListElement {
+        // G124: the fence and boundary editor. Off unless its setting is on.
+        name: qsTr("Fence and boundary")
+        url: "qrc:/Custom/qml/QGroundControl/AppSettings/FenceEditorSettings.qml"
+        iconUrl: "qrc:/InstrumentValueIcons/cloud-upload.svg"
+        pageVisible: function() { return FenceEditor.available }
+    }
+
+    ListElement {
         // G115: DJI flight records from folders, sent on the RotorLab
         // Connector's Device Key. Listed right after it, and shown when it is.
         // Desktop only: not listed on Android (DjiLogSync.available).

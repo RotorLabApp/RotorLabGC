@@ -383,6 +383,10 @@ void PX4FirmwarePlugin::guidedModeTakeoff(Vehicle* vehicle, double takeoffAltRel
 
     double takeoffAltAMSL = takeoffAltRel + vehicleAltitudeAMSL;
 
+    // G131: from the send until the answer, a flight mode nobody here asked for (RC switch, another station, the aircraft)
+    // or a disarm drops the arm that follows.
+    const auto intervention = FirmwarePlugin::watchForIntervention(vehicle, tr("Takeoff"));
+
     vehicle->sendMavCommand(
         vehicle->defaultComponentId(),
         MAV_CMD_NAV_TAKEOFF,
@@ -400,13 +404,15 @@ void PX4FirmwarePlugin::guidedModeTakeoff(Vehicle* vehicle, double takeoffAltRel
     const QPointer<Vehicle> v(vehicle);
     const auto connection = std::make_shared<QMetaObject::Connection>();
     *connection = QObject::connect(vehicle, &Vehicle::mavCommandResult, vehicle,
-        [v, connection, countAfterTakeoff](int, int, int command, int result, int) {
+        [v, connection, countAfterTakeoff, intervention](int, int, int command, int result, int) {
             if (!v || (command != MAV_CMD_NAV_TAKEOFF)) {
                 return;
             }
             QObject::disconnect(*connection);
             if ((result == MAV_RESULT_ACCEPTED) && !v->armed()) {
-                if (FirmwarePlugin::followUpMayContinue(countAfterTakeoff, v->flightModeRequestCount())) {
+                if (intervention->seen) {
+                    qgcApp()->showAppMessage(QObject::tr("The takeoff was accepted but the aircraft was not armed: the flight mode was changed while GC waited (for example from the transmitter). The aircraft is not flying. Check the flight mode."));
+                } else if (FirmwarePlugin::followUpMayContinue(countAfterTakeoff, v->flightModeRequestCount())) {
                     v->setArmedShowError(true);
                 } else {
                     qgcApp()->showAppMessage(QObject::tr("The takeoff was accepted but the aircraft was not armed: you sent another command after it. The aircraft is not flying."));
@@ -502,6 +508,7 @@ typedef struct {
     double              newAMSLAlt;
     bool                afterPause;         ///< G128: the altitude change waits for a pause's answer
     quint64             countAfterPause;    ///< G128: the vehicle's flight mode request count right after the pause was sent
+    std::shared_ptr<FirmwarePlugin::Intervention> intervention;   ///< G131: RC, another station or a disarm since the pause was sent
 } PauseVehicleThenChangeAltData_t;
 
 static void _pauseVehicleThenChangeAltResultHandler(void* resultHandlerData, int /*compId*/, const mavlink_command_ack_t& ack, Vehicle::MavCmdResultFailureCode_t failureCode)
@@ -530,6 +537,11 @@ void PX4FirmwarePlugin::_changeAltAfterPause(void* resultHandlerData, bool pause
 
     // G128: a pause that is answered after the pilot sent RTL, land, hold, take-back or a stop must not be followed by
     // the altitude change: its mode change would pull the aircraft out of what the pilot just chose.
+    if (pauseSucceeded && pData->afterPause && pData->intervention && pData->intervention->seen) {
+        qgcApp()->showAppMessage(tr("The altitude change was not sent: the flight mode was changed, or the aircraft was disarmed, while GC waited (for example from the transmitter). Check the flight mode and send it again if you still want it."));
+        delete pData;
+        return;
+    }
     if (pauseSucceeded && pData->afterPause && !FirmwarePlugin::followUpMayContinue(pData->countAfterPause, pData->vehicle->flightModeRequestCount())) {
         qgcApp()->showAppMessage(tr("The altitude change was not sent: you sent another command after the pause. Send it again if you still want it."));
         delete pData;
@@ -579,6 +591,7 @@ void PX4FirmwarePlugin::guidedModeChangeAltitude(Vehicle* vehicle, double altitu
         // after that send. It is set BEFORE the send: the queue can call the handler at once (a refused duplicate), and the
         // handler frees resultData.
         resultData->countAfterPause = vehicle->flightModeRequestCount() + 1;
+        resultData->intervention = FirmwarePlugin::watchForIntervention(vehicle, pauseFlightMode());
         Vehicle::MavCmdAckHandlerInfo_t handlerInfo = {};
         handlerInfo.resultHandler       = _pauseVehicleThenChangeAltResultHandler;
         handlerInfo.resultHandlerData   = resultData;

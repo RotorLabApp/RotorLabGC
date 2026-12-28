@@ -22,6 +22,7 @@
 
 #pragma once
 
+#include <QtCore/QPointer>
 #include <QtQml/QQmlAbstractUrlInterceptor>
 
 #include "QGCCorePlugin.h"
@@ -58,7 +59,7 @@ public:
     VideoReceiver *createVideoReceiver(QObject *parent) final;
 
 private:
-    QQmlApplicationEngine *_qmlEngine = nullptr;
+    QPointer<QQmlApplicationEngine> _qmlEngine;
     class CustomOverrideInterceptor *_selector = nullptr;
 };
 

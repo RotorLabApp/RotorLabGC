@@ -23,6 +23,7 @@
         <file alias="QGroundControl/AppSettings/FleetConnectorSettings.qml">res/fleet/FleetConnectorSettings.qml</file>
         <file alias="QGroundControl/AppSettings/RotorLabConnectorSettings.qml">res/rotorlab/RotorLabConnectorSettings.qml</file>
         <file alias="QGroundControl/AppSettings/DjiLogSettings.qml">res/rotorlab/DjiLogSettings.qml</file>
+        <file alias="QGroundControl/AppSettings/FenceEditorSettings.qml">res/ai/FenceEditorSettings.qml</file>
         <file alias="QGroundControl/AppSettings/VideoSettingsPage.qml">res/video/VideoSettingsPage.qml</file>
     </qresource>
     <!-- G95/G109 video recording and relay: settings sections and the Fly view status chips -->

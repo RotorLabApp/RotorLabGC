@@ -109,6 +109,28 @@ QGCFlickable {
                         }
                     }
 
+                    // G124: opens the fence and boundary editor (its settings page) with this plan's first inclusion polygon as the
+                    // starting boundary. Shown only where that page is switched on.
+                    QGCButton {
+                        Layout.fillWidth:   true
+                        visible:            typeof FenceEditor !== "undefined" && FenceEditor.available
+                        text:               qsTr("Fence and boundary")
+
+                        onClicked: {
+                            var coords = []
+                            for (var i = 0; i < myGeoFenceController.polygons.count && coords.length === 0; i++) {
+                                var poly = myGeoFenceController.polygons.get(i)
+                                if (poly.inclusion) {
+                                    for (var k = 0; k < poly.path.length; k++) {
+                                        coords.push({ lat: poly.path[k].latitude, lon: poly.path[k].longitude })
+                                    }
+                                }
+                            }
+                            FenceEditor.setBoundaryFromPlan(coords)
+                            mainWindow.showSettingsTool(qsTr("Fence and boundary"))
+                        }
+                    }
+
                     SectionHeader {
                         id:             insertSection
                         anchors.left:   parent.left

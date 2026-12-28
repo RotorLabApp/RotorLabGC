@@ -246,13 +246,13 @@ More answers in [docs/faq.md](docs/faq.md).
 
 Download RotorLab GC from your RotorLab account, starting at [app.rotorlab.app/buy/gc](https://app.rotorlab.app/buy/gc).
 
-Signed releases are also on this repository's GitHub Releases page, starting with [RotorLab GC 5.1.1](https://github.com/RotorLabApp/RotorLabGC/releases/tag/v5.1.1). The latest is [RotorLab GC 5.6.0](https://github.com/RotorLabApp/RotorLabGC/releases/tag/v5.6.0), with eight files:
+Signed releases are also on this repository's GitHub Releases page, starting with [RotorLab GC 5.1.1](https://github.com/RotorLabApp/RotorLabGC/releases/tag/v5.1.1). The latest is always the release marked Latest on the [Releases page](https://github.com/RotorLabApp/RotorLabGC/releases/latest). Each release has eight files (in the names, `<version>` is the release's version, for example `5.1.1`):
 
-- `RotorLabGC-v5.6.0-windows-x64-installer.exe`: the Windows installer, with an Authenticode signature from RotorLab Inc.
-- `RotorLabGC-v5.6.0-android-arm64-v8a.apk`: the Android app for arm64, signed with RotorLab's Android key.
-- `RotorLabGC-v5.6.0-linux-x86_64.AppImage`: the Linux app for x86_64.
+- `RotorLabGC-v<version>-windows-x64-installer.exe`: the Windows installer, with an Authenticode signature from RotorLab Inc.
+- `RotorLabGC-v<version>-android-arm64-v8a.apk`: the Android app for arm64, signed with RotorLab's Android key.
+- `RotorLabGC-v<version>-linux-x86_64.AppImage`: the Linux app for x86_64.
 - `SHA256SUMS.txt`: the SHA-256 of the installer, the APK and the AppImage.
-- `RotorLabGC-v5.6.0-windows-x64-installer.exe.sig`, `RotorLabGC-v5.6.0-android-arm64-v8a.apk.sig`, `RotorLabGC-v5.6.0-linux-x86_64.AppImage.sig` and `SHA256SUMS.txt.sig`: a detached signature for each of those four files, made with the RotorLab release key.
+- `RotorLabGC-v<version>-windows-x64-installer.exe.sig`, `RotorLabGC-v<version>-android-arm64-v8a.apk.sig`, `RotorLabGC-v<version>-linux-x86_64.AppImage.sig` and `SHA256SUMS.txt.sig`: a detached signature for each of those four files, made with the RotorLab release key.
 
 The NOTICE and COPYING inside a build are the ones at that release's tag.
 
@@ -276,13 +276,13 @@ Or save this line in a text editor as `allowed_signers`:
 release@rotorlab.app namespaces="rotorlab-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM9oNOu1L0o1g6JAyIUyeb2A9/pkRwLvuQeJmey01AeJ release@rotorlab.app
 ```
 
-Its fingerprint is `SHA256:rp0unrj35IPjEQzYNrKCgpgglmBMwycOAAbxNRRG42s`. Then, in a Windows command prompt, Git Bash, or any shell on Linux or macOS, check `SHA256SUMS.txt` and each file you downloaded. For 5.6.0:
+Its fingerprint is `SHA256:rp0unrj35IPjEQzYNrKCgpgglmBMwycOAAbxNRRG42s`. Then, in a Windows command prompt, Git Bash, or any shell on Linux or macOS, check `SHA256SUMS.txt` and each file you downloaded. For the release you downloaded, replace `<version>` with its version:
 
 ```sh
 ssh-keygen -Y verify -f allowed_signers -I release@rotorlab.app -n rotorlab-release -s SHA256SUMS.txt.sig < SHA256SUMS.txt
-ssh-keygen -Y verify -f allowed_signers -I release@rotorlab.app -n rotorlab-release -s RotorLabGC-v5.6.0-windows-x64-installer.exe.sig < RotorLabGC-v5.6.0-windows-x64-installer.exe
-ssh-keygen -Y verify -f allowed_signers -I release@rotorlab.app -n rotorlab-release -s RotorLabGC-v5.6.0-android-arm64-v8a.apk.sig < RotorLabGC-v5.6.0-android-arm64-v8a.apk
-ssh-keygen -Y verify -f allowed_signers -I release@rotorlab.app -n rotorlab-release -s RotorLabGC-v5.6.0-linux-x86_64.AppImage.sig < RotorLabGC-v5.6.0-linux-x86_64.AppImage
+ssh-keygen -Y verify -f allowed_signers -I release@rotorlab.app -n rotorlab-release -s RotorLabGC-v<version>-windows-x64-installer.exe.sig < RotorLabGC-v<version>-windows-x64-installer.exe
+ssh-keygen -Y verify -f allowed_signers -I release@rotorlab.app -n rotorlab-release -s RotorLabGC-v<version>-android-arm64-v8a.apk.sig < RotorLabGC-v<version>-android-arm64-v8a.apk
+ssh-keygen -Y verify -f allowed_signers -I release@rotorlab.app -n rotorlab-release -s RotorLabGC-v<version>-linux-x86_64.AppImage.sig < RotorLabGC-v<version>-linux-x86_64.AppImage
 ```
 
 Each command must print:
@@ -299,22 +299,20 @@ On Linux (strip any Windows line endings first):
 
 ```console
 $ tr -d '\r' < SHA256SUMS.txt | sha256sum -c --ignore-missing -
-RotorLabGC-v5.6.0-windows-x64-installer.exe: OK
-RotorLabGC-v5.6.0-android-arm64-v8a.apk: OK
-RotorLabGC-v5.6.0-linux-x86_64.AppImage: OK
+RotorLabGC-v<version>-windows-x64-installer.exe: OK
+RotorLabGC-v<version>-android-arm64-v8a.apk: OK
+RotorLabGC-v<version>-linux-x86_64.AppImage: OK
 ```
 
 On Windows, in PowerShell, compare the hash with the file's line in `SHA256SUMS.txt`:
 
 ```powershell
-(Get-FileHash .\RotorLabGC-v5.6.0-windows-x64-installer.exe).Hash
+(Get-FileHash .\RotorLabGC-v<version>-windows-x64-installer.exe).Hash
 ```
 
-```text
-497296DA74CF9C4D67972B86B88872714CF4D16996CA14E1074A6819A24AC1F0
-```
+The hash printed must equal the installer's line in `SHA256SUMS.txt` (case does not matter).
 
-The 5.6.0, 5.5.0 and 5.1.1 installers also carry an Authenticode signature: in PowerShell, `Get-AuthenticodeSignature .\RotorLabGC-v5.6.0-windows-x64-installer.exe` should show `Valid`, signed by RotorLab Inc. The 5.3.0 and 5.4.0 installers do not; their `.sig` files are how you check them.
+The installers of 5.5.0 and later, and the 5.1.1 installer, also carry an Authenticode signature: in PowerShell, `Get-AuthenticodeSignature .\RotorLabGC-v<version>-windows-x64-installer.exe` should show `Valid`, signed by RotorLab Inc. The 5.3.0 and 5.4.0 installers do not; their `.sig` files are how you check them.
 
 ## Build from source
 
@@ -325,12 +323,12 @@ You need:
 - on Windows, Visual Studio 2022 with the C++ workload; for Android, the Android SDK, NDK 26.1.10909125 and JDK 17; for Linux, Ubuntu 22.04 and the packages in `tools/setup/install-dependencies-debian.sh`;
 - for network video, recording and live video, the include folder of FFmpeg n7.1 (Qt 6.8.3 ships FFmpeg 7.1's libraries but not its headers). Pass it with `-DQGC_FFMPEG_INCLUDE_DIR=<folder>`, or put it at `C:/ffmpeg-n7.1/include` (Windows) or `/opt/ffmpeg-n7.1/include` (Linux), where our release builds find it. Without it, GC builds and runs without network video, and the configure output says so.
 
-Clone with the submodule, check out the release tag you want (for example `v5.6.0`), then configure and build:
+Clone with the submodule, check out the release tag you want (see the Releases page; the tag is `v<version>`), then configure and build:
 
 ```
 git clone --recurse-submodules https://github.com/RotorLabApp/RotorLabGC.git
 cd RotorLabGC
-git checkout v5.6.0
+git checkout v<version>
 git submodule update --init
 qt-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DQGC_STABLE_BUILD=ON
 cmake --build build
@@ -340,9 +338,11 @@ cmake --build build
 
 A build you make yourself is not byte-identical to our signed release and carries no RotorLab signature; it lets you read, compile and test the same source.
 
-## What this release was tested on
+## What each release was tested on
 
-For 5.6.0, the four signatures and three checksums of the release files were checked with the commands above (the output shown is from that run), the installer's Authenticode signature reads `Valid`, and the NOTICE inside the installer, the APK and the AppImage was compared with the NOTICE at the `v5.6.0` tag: the same text in all three.
+For 5.9.0, the four signatures and three checksums of the release files were checked with the commands above, the installer's Authenticode signature reads `Valid`, and the build's own NOTICE check passed.
+
+For 5.6.0, the four signatures and three checksums of the release files were checked with the commands above, the installer's Authenticode signature reads `Valid`, and the NOTICE inside the installer, the APK and the AppImage was compared with the NOTICE at the `v5.6.0` tag: the same text in all three.
 
 For 5.5.0, the four signatures and three checksums of the release files were checked with the commands above, the installer's Authenticode signature reads `Valid`, and the NOTICE inside the installer, the APK and the AppImage was compared with the NOTICE at the `v5.5.0` tag: the same text in all three.
 
