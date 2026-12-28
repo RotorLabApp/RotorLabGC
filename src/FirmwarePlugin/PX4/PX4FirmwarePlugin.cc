@@ -21,6 +21,8 @@
 #include "Vehicle.h"
 
 #include <QDebug>
+#include <QPointer>
+#include <memory>
 #include <QSettings>
 #include <QString>
 
@@ -368,27 +370,6 @@ void PX4FirmwarePlugin::guidedModeLand(Vehicle* vehicle) const
     _setFlightModeAndValidate(vehicle, landFlightMode());
 }
 
-void PX4FirmwarePlugin::_mavCommandResult(int vehicleId, int component, int command, int result, int failureCode)
-{
-    Q_UNUSED(vehicleId); Q_UNUSED(component); Q_UNUSED(failureCode);
-
-    auto* vehicle = qobject_cast<Vehicle*>(sender());
-    if (!vehicle) {
-        qWarning() << "Dynamic cast failed!";
-        return;
-    }
-
-    if (command == MAV_CMD_NAV_TAKEOFF && result == MAV_RESULT_ACCEPTED) {
-        // Now that we are in takeoff mode we can arm the vehicle which will cause it to takeoff.
-        // We specifically don't retry arming if it fails. This way we don't fight with the user if
-        // They are trying to disarm.
-        disconnect(vehicle, &Vehicle::mavCommandResult, this, &PX4FirmwarePlugin::_mavCommandResult);
-        if (!vehicle->armed()) {
-            vehicle->setArmedShowError(true);
-        }
-    }
-}
-
 void PX4FirmwarePlugin::guidedModeTakeoff(Vehicle* vehicle, double takeoffAltRel) const
 {
     if (_startAlreadyRunning(vehicle)) {
@@ -402,7 +383,6 @@ void PX4FirmwarePlugin::guidedModeTakeoff(Vehicle* vehicle, double takeoffAltRel
 
     double takeoffAltAMSL = takeoffAltRel + vehicleAltitudeAMSL;
 
-    connect(vehicle, &Vehicle::mavCommandResult, this, &PX4FirmwarePlugin::_mavCommandResult);
     vehicle->sendMavCommand(
         vehicle->defaultComponentId(),
         MAV_CMD_NAV_TAKEOFF,
@@ -411,6 +391,28 @@ void PX4FirmwarePlugin::guidedModeTakeoff(Vehicle* vehicle, double takeoffAltRel
         0, 0,                                   // param 2-4 unused
         NAN, NAN, NAN,                          // No yaw, lat, lon
         static_cast<float>(takeoffAltAMSL));    // AMSL altitude
+
+    // Now that the takeoff command is accepted, arm: that makes the aircraft take off. Arming is not retried, so it
+    // never fights a pilot who is disarming. G128: if any other flight mode request went out after the takeoff (RTL,
+    // land, hold, take-back, emergency stop, disarm), the answer to the takeoff does not arm: the pilot's newer command
+    // stands. The handler ends with the first answer to the takeoff, whatever it is.
+    const quint64 countAfterTakeoff = vehicle->flightModeRequestCount();
+    const QPointer<Vehicle> v(vehicle);
+    const auto connection = std::make_shared<QMetaObject::Connection>();
+    *connection = QObject::connect(vehicle, &Vehicle::mavCommandResult, vehicle,
+        [v, connection, countAfterTakeoff](int, int, int command, int result, int) {
+            if (!v || (command != MAV_CMD_NAV_TAKEOFF)) {
+                return;
+            }
+            QObject::disconnect(*connection);
+            if ((result == MAV_RESULT_ACCEPTED) && !v->armed()) {
+                if (FirmwarePlugin::followUpMayContinue(countAfterTakeoff, v->flightModeRequestCount())) {
+                    v->setArmedShowError(true);
+                } else {
+                    qgcApp()->showAppMessage(QObject::tr("The takeoff was accepted but the aircraft was not armed: you sent another command after it. The aircraft is not flying."));
+                }
+            }
+        });
 }
 
 double PX4FirmwarePlugin::maximumHorizontalSpeedMultirotor(Vehicle* vehicle) const
@@ -498,6 +500,8 @@ typedef struct {
     PX4FirmwarePlugin*  plugin;
     Vehicle*            vehicle;
     double              newAMSLAlt;
+    bool                afterPause;         ///< G128: the altitude change waits for a pause's answer
+    quint64             countAfterPause;    ///< G128: the vehicle's flight mode request count right after the pause was sent
 } PauseVehicleThenChangeAltData_t;
 
 static void _pauseVehicleThenChangeAltResultHandler(void* resultHandlerData, int /*compId*/, const mavlink_command_ack_t& ack, Vehicle::MavCmdResultFailureCode_t failureCode)
@@ -523,6 +527,14 @@ static void _pauseVehicleThenChangeAltResultHandler(void* resultHandlerData, int
 void PX4FirmwarePlugin::_changeAltAfterPause(void* resultHandlerData, bool pauseSucceeded)
 {
     PauseVehicleThenChangeAltData_t* pData = static_cast<PauseVehicleThenChangeAltData_t*>(resultHandlerData);
+
+    // G128: a pause that is answered after the pilot sent RTL, land, hold, take-back or a stop must not be followed by
+    // the altitude change: its mode change would pull the aircraft out of what the pilot just chose.
+    if (pauseSucceeded && pData->afterPause && !FirmwarePlugin::followUpMayContinue(pData->countAfterPause, pData->vehicle->flightModeRequestCount())) {
+        qgcApp()->showAppMessage(tr("The altitude change was not sent: you sent another command after the pause. Send it again if you still want it."));
+        delete pData;
+        return;
+    }
 
     if (pauseSucceeded) {
         pData->vehicle->sendMavCommand(
@@ -559,8 +571,14 @@ void PX4FirmwarePlugin::guidedModeChangeAltitude(Vehicle* vehicle, double altitu
     resultData->plugin      = this;
     resultData->vehicle     = vehicle;
     resultData->newAMSLAlt  = vehicle->homePosition().altitude() + newAltRel;
+    resultData->afterPause  = pauseVehicle;
+    resultData->countAfterPause = 0;
 
     if (pauseVehicle) {
+        // The pause counts itself when it is sent (even a send the command queue refuses), so the count to compare with is the one
+        // after that send. It is set BEFORE the send: the queue can call the handler at once (a refused duplicate), and the
+        // handler frees resultData.
+        resultData->countAfterPause = vehicle->flightModeRequestCount() + 1;
         Vehicle::MavCmdAckHandlerInfo_t handlerInfo = {};
         handlerInfo.resultHandler       = _pauseVehicleThenChangeAltResultHandler;
         handlerInfo.resultHandlerData   = resultData;

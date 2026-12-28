@@ -5,6 +5,8 @@
 #include "LinkInterface.h"
 #include "MAVLinkLib.h"
 
+#include <functional>
+
 class MockLink;
 class Vehicle;
 
@@ -46,8 +48,18 @@ private slots:
     // a stop sent while an arm waits for its answer supersedes it: the arm's result says so once, the stop goes out
     void _emergencyStopSupersedesAPendingArm();
     void _disarmSupersedesAPendingArm();
+    // G128 audit: a step that follows a command's answer is dropped when the pilot sent another flight mode request meanwhile
+    void _followUpRuleOnRequestCount();
+    void _repositionAndPauseCountAsModeRequests();
+    void _duplicatePauseWithAltitudeIsRefusedWithoutHarm();
+    void _px4TakeoffAnswerArmsWhenNothingInterrupts();
+    void _px4TakeoffAnswerDoesNotArmAfterPilotRtl();
+    void _px4TakeoffAnswerDoesNotArmAfterDisarm();
 
 private:
+    /// PX4 guided takeoff (the plugin's own _guidedModeTakeoff): the takeoff command goes out, then `interrupt` runs before its
+    /// answer is handled. The answer arms the aircraft only when nothing was sent in between. Returns the ARM (p1 = 1) count.
+    int _px4TakeoffThenInterrupt(const std::function<void(Vehicle *)> &interrupt);
     void _stopOverPendingArm(bool emergency);
     /// Aircraft `ia` is in its arming wait for a takeoff. Inside it, aircraft `ib` starts a mode wait. While that runs,
     /// RTL and disarm on `ia` (one run each) must reach `ia` at once, and `ia` must send no takeoff afterwards.

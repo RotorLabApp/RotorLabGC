@@ -414,6 +414,11 @@ public:
     static bool modeRetryMayContinue(const QString &modeAtStart, const QString &modeNow, const QString &requested,
                                      quint64 countAfterOwnSend, quint64 countNow);
 
+    /// G128: a step that follows a command's answer (arm after a takeoff is accepted, an altitude change after a pause is
+    /// accepted, a guided goto after a mode change) goes on only while no other flight mode request was sent after the
+    /// command it follows. Otherwise the pilot's newer command stands and the follow-up is dropped.
+    static bool followUpMayContinue(quint64 countAfterOwnSend, quint64 countNow) { return countAfterOwnSend == countNow; }
+
 signals:
     void toolIndicatorsChanged();
     void modeIndicatorsChanged();

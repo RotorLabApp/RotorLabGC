@@ -834,7 +834,12 @@ void APMFirmwarePlugin::guidedModeGotoLocation(Vehicle *vehicle, const QGeoCoord
         }
     }
 
-    setGuidedMode(vehicle, true);
+    // G128: the guided item goes out only when the aircraft is in Guided. A mode change that failed or was ended by the
+    // pilot's own RTL, land or hold must not be followed by a guided goto.
+    if (!_setFlightModeAndValidate(vehicle, guidedFlightMode())) {
+        qgcApp()->showAppMessage(tr("The go to was not sent: the aircraft did not enter Guided mode, or you sent another command first. Tap it again if you still want it."));
+        return;
+    }
 
     QGeoCoordinate coordWithAltitude = gotoCoord;
     coordWithAltitude.setAltitude(vehicle->altitudeRelative()->rawValue().toDouble());
@@ -863,7 +868,11 @@ void APMFirmwarePlugin::guidedModeChangeAltitude(Vehicle *vehicle, double altitu
         return;
     }
 
-    setGuidedMode(vehicle, true);
+    // G128: same as the goto above: no altitude target unless the aircraft is in Guided.
+    if (!_setFlightModeAndValidate(vehicle, guidedFlightMode())) {
+        qgcApp()->showAppMessage(tr("The altitude change was not sent: the aircraft did not enter Guided mode, or you sent another command first. Send it again if you still want it."));
+        return;
+    }
 
     SharedLinkInterfacePtr sharedLink = vehicle->vehicleLinkManager()->primaryLink().lock();
     if (sharedLink) {

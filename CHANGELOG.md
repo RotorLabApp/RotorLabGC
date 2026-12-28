@@ -2,6 +2,15 @@
 
 RotorLab GC is built on QGroundControl. RotorLab's releases come first; the history inherited from upstream QGroundControl follows, unchanged, under [Upstream QGroundControl history](#upstream-qgroundcontrol-history).
 
+## [RotorLab GC] 5.8.0
+
+RotorLab GC is a modified version of QGroundControl. Changes since 5.7.0:
+
+- **Fixed**: a step that follows an aircraft's answer is no longer sent when you sent another command in the meantime. On PX4, a takeoff answered late could still make GC send an arm command after you pressed Disarm, Return or Land: after Disarm the aircraft was armed again, after Return or Land the aircraft refused the arm command. GC no longer sends it.
+- **Fixed**: on PX4, a pause with an altitude change could pull the aircraft to Hold and climb it over a Return or Land you pressed. GC no longer sends the altitude change when you sent another command first. A pause with an altitude change that nothing follows still works as before.
+- **Fixed**: on ArduPilot, an altitude or go-to step is no longer sent when the switch to Guided mode failed or you chose another mode first.
+- **Before you upgrade**: the PX4 fixes were tested against a simulated PX4 aircraft; the ArduPilot change by unit tests only. Nothing was tried on a real aircraft.
+
 ## [RotorLab GC] 5.7.0
 
 RotorLab GC is a modified version of QGroundControl. Changes since 5.6.0:

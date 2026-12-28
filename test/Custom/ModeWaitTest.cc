@@ -291,6 +291,118 @@ void ModeWaitTest::_takeoffGoesOutWhenNothingInterrupts()
     QVERIFY(mock->receivedMavCommandCount(MAV_CMD_COMPONENT_ARM_DISARM) >= 1);
 }
 
+// ---------------------------------------------------------------- G128 audit: follow-ups after an answer
+
+void ModeWaitTest::_followUpRuleOnRequestCount()
+{
+    QVERIFY(FirmwarePlugin::followUpMayContinue(7, 7));     // nothing was sent after the command: go on
+    QVERIFY(!FirmwarePlugin::followUpMayContinue(7, 8));    // the pilot sent something after it: drop the follow-up
+    QVERIFY(!FirmwarePlugin::followUpMayContinue(7, 9));
+}
+
+// The Pause-with-altitude guard stores `flightModeRequestCount() + 1` before it sends the pause, and drops the DO_REPOSITION that
+// follows when the count is anything else. That "+1" is right only while the pause command counts as one mode request, and the
+// follow-up (DO_REPOSITION) counts too, so a pilot command sent in between is seen. If either leaves the mode-affecting list, this
+// fails before the guard silently stops working.
+void ModeWaitTest::_repositionAndPauseCountAsModeRequests()
+{
+    QVERIFY(Vehicle::isModeAffectingCommand(MAV_CMD_DO_PAUSE_CONTINUE));
+    QVERIFY(Vehicle::isModeAffectingCommand(MAV_CMD_DO_REPOSITION));
+
+    if (!_startAircraft(1)) {
+        QFAIL("no PX4 aircraft");
+    }
+    Vehicle *const v = _vehicle(0);
+    const int before = v->flightModeRequestCount();
+    v->sendMavCommand(MAV_COMP_ID_AUTOPILOT1, MAV_CMD_DO_PAUSE_CONTINUE, false, 0.0f);
+    QCOMPARE(v->flightModeRequestCount(), before + 1);                 // one send, one count: the "+1"
+    v->sendMavCommand(MAV_COMP_ID_AUTOPILOT1, MAV_CMD_DO_REPOSITION, false, -1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 30.0f);
+    QCOMPARE(v->flightModeRequestCount(), before + 2);                 // the follow-up counts too
+    // a command that is not a mode request leaves the count alone
+    v->sendMavCommand(MAV_COMP_ID_AUTOPILOT1, MAV_CMD_DO_CHANGE_SPEED, false, 1.0f, 5.0f);
+    QCOMPARE(v->flightModeRequestCount(), before + 2);
+}
+
+int ModeWaitTest::_px4TakeoffThenInterrupt(const std::function<void(Vehicle *)> &interrupt)
+{
+    WaitProbe probe;
+    if (!_startAircraft(1)) {
+        return -1;
+    }
+    Vehicle *const v = _vehicle(0);
+    MockLink *const mock = _mock(0);
+    mock->clearReceivedRecords();
+
+    // The answer to the takeoff command, seen from outside: connected first, so it is told before the plugin's own handler runs.
+    bool answered = false;
+    const QMetaObject::Connection spy = QObject::connect(v, &Vehicle::mavCommandResult, v,
+        [&answered](int, int, int command, int result, int) {
+            if ((command == MAV_CMD_NAV_TAKEOFF) && (result == MAV_RESULT_ACCEPTED)) {
+                answered = true;
+            }
+        });
+
+    probe.guidedModeTakeoff(v, 10.0);
+    if (interrupt) {
+        interrupt(v);     // runs in the same call stack: the answer to the takeoff cannot have been handled yet
+    }
+    if (!waitFor([mock] { return mock->receivedMavCommandCount(MAV_CMD_NAV_TAKEOFF) >= 1; }, 10000)) {
+        QObject::disconnect(spy);
+        return -1;
+    }
+    // Wait for the answer itself (not for a fixed time), then a short settle for any arming it sent to reach the mock. A case
+    // where the answer never came would prove nothing, so it is an error, not a pass.
+    const bool gotAnswer = waitFor([&answered] { return answered; }, 10000);
+    QObject::disconnect(spy);
+    if (!gotAnswer) {
+        return -1;
+    }
+    QTest::qWait(600);
+    int arms = 0;
+    for (const MockLink::ReceivedRecord &r : mock->receivedRecords()) {
+        if (!r.isSetMode && (r.command == MAV_CMD_COMPONENT_ARM_DISARM) && (r.p1 == 1.0f)) {
+            ++arms;
+        }
+    }
+    return arms;
+}
+
+void ModeWaitTest::_duplicatePauseWithAltitudeIsRefusedWithoutHarm()
+{
+    // The second pause-then-altitude call is refused by the command queue as a duplicate: its handler runs inside the send and
+    // frees its data there. The first call's data must be untouched, and no altitude change goes out (the mock answers the pause
+    // "unsupported", so none is expected either way; this case is about not crashing and not sending twice).
+    WaitProbe probe;
+    QVERIFY(_startAircraft(1));
+    Vehicle *const v = _vehicle(0);
+    MockLink *const mock = _mock(0);
+    mock->clearReceivedMavCommandCounts();
+
+    probe.guidedModeChangeAltitude(v, 5.0, true);
+    probe.guidedModeChangeAltitude(v, 8.0, true);
+
+    QVERIFY(waitFor([mock] { return mock->receivedMavCommandCount(MAV_CMD_DO_REPOSITION) >= 1; }, 10000));
+    QTest::qWait(1000);
+    QCOMPARE(mock->receivedMavCommandCount(MAV_CMD_DO_REPOSITION), 1);
+}
+
+void ModeWaitTest::_px4TakeoffAnswerArmsWhenNothingInterrupts()
+{
+    // control: the arming the next two cases rule out does happen when nothing is sent in between
+    QVERIFY(_px4TakeoffThenInterrupt(nullptr) >= 1);
+}
+
+void ModeWaitTest::_px4TakeoffAnswerDoesNotArmAfterPilotRtl()
+{
+    WaitProbe probe;
+    QCOMPARE(_px4TakeoffThenInterrupt([&probe](Vehicle *x) { x->setFlightMode(probe.rtlFlightMode()); }), 0);
+}
+
+void ModeWaitTest::_px4TakeoffAnswerDoesNotArmAfterDisarm()
+{
+    QCOMPARE(_px4TakeoffThenInterrupt([](Vehicle *x) { x->setArmed(false, false); }), 0);
+}
+
 // ---------------------------------------------------------------- M1
 
 void ModeWaitTest::_pilotRequestDuringModeWaitIsSentOnceAndEndsTheWait()
