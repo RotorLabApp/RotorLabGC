@@ -57,6 +57,10 @@ public:
     /// Add a completed local flight to the upload queue.
     void queueFlight(const QJsonObject &flight);
     void reset();
+    /// Reload the queue from the settings.
+    void reload();
+    /// Look for work now instead of at the next sweep.
+    void sendNow() { _sweep(); }
 
     /// Rows for the settings page. Each is a map of
     /// ref/callsign/when/duration/state/detail/progress.

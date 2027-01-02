@@ -13,4 +13,13 @@ private slots:
     void _goneWhenTheServerAnswers();
     void _stillKeptWhenTheServerFails();
     void _refusedForBadRequestIsKeptAndNotResent();
+    // Held checklists across disconnect
+    void _keptThroughDisconnectAndSentToTheSameServer();
+    void _neverSentToAnotherServer();
+    void _notSentWhileTheClientPointsElsewhere();
+    void _heldBy590BelongsToThisEnrollment();
+    void _droppingOverTheLimitIsCounted();
+    void _anotherStationNameIsNotSentAndCanBeRemoved();
+    void _heldUntilItsFlightIsReported();
+    void _unknownFlightStaysQueued();
 };

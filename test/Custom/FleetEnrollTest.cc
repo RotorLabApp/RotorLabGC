@@ -659,3 +659,110 @@ void FleetEnrollTest::_enrollAnswerCapabilities()
     conn2.disconnectFromServer();
 #endif
 }
+
+// Held checklists stay through enroll and disconnect.
+void FleetEnrollTest::_checklistsSurviveEnrollAndDisconnect()
+{
+    WireServer srv(false);
+    QVERIFY(srv.listen());
+    srv.enrollStatus = 200;
+    srv.enrollReply = R"({"station_id":7,"token":"rlgs_0123456789abcdefghijABCDEFGHIJ-_0123456789"})";
+
+    const QByteArray held = R"([{"external_ref":"kept-1","flight_ref":"f","_for_url":"https://elsewhere:5450","_for_pin":"","_for_station_id":3}])";
+    FleetStore::setOutboxJson(held);
+
+    FleetConnector conn;
+    conn.enroll(srv.url(), kCode, QStringLiteral("Truck 4 tablet"));
+    QTRY_VERIFY_WITH_TIMEOUT(conn.enrolled(), 15000);
+    QCOMPARE(conn.outboxCount(), 1);
+    QCOMPARE(conn.elsewhereChecklists(), 1);
+
+    conn.disconnectFromServer();
+    QVERIFY(!conn.enrolled());
+    QVERIFY(FleetStore::baseUrl().isEmpty());
+    QCOMPARE(conn.outboxCount(), 1);
+    for (const QByteArray &request : srv.requests) {
+        QVERIFY(!request.contains("/checklists"));
+    }
+
+    conn.disconnectFromServer(true);
+    QCOMPARE(conn.outboxCount(), 0);
+}
+
+// Held reports and logs return only for the same server, when it relinks.
+void FleetEnrollTest::_unsentReportsAndLogsSurvive()
+{
+    WireServer srv(false);
+    QVERIFY(srv.listen());
+    WireServer other(false);
+    QVERIFY(other.listen());
+    const QByteArray oldAnswer = R"({"station_id":8,"token":"rlgs_0123456789abcdefghijABCDEFGHIJ-_0123456789"})";
+    for (WireServer *s : {&srv, &other}) {
+        s->enrollStatus = 200;
+        s->enrollReply = oldAnswer;
+    }
+    const QString station = QStringLiteral("Truck 4 tablet");
+
+    FleetStore::setBaseUrl(srv.url());
+    FleetStore::setToken(QStringLiteral("earlier-token"));
+    FleetStore::setStationId(7);
+    QVERIFY(FleetStore::enqueueReportSamples(QJsonDocument::fromJson(
+        R"([{"flight_ref":"f1","armed":true},{"flight_ref":"f1","armed":false},{"vehicle":"idle"}])").array()));
+    FleetStore::enqueueFlightDetails(QJsonDocument::fromJson(R"({"flight_ref":"f1","details":{}})").object());
+    FleetStore::setLogQueueJson(R"([{"ref":"f1","path":"C:/logs/a.ulg","name":"a.ulg"}])");
+    QCOMPARE(FleetStore::unsentFlightReports(), 1);
+
+    FleetConnector conn;
+    conn.disconnectFromServer();
+    QCOMPARE(conn.heldFlightReports(), 1);
+    QCOMPARE(conn.heldFlightLogs(), 1);
+    QVERIFY(FleetStore::reportBatch(10).isEmpty());
+    QCOMPARE(conn.flightLogsWaiting(), 0);
+    // No token in the export.
+    QVERIFY(!QJsonDocument(FleetStore::heldForExport()).toJson().contains("proof"));
+
+    auto enrollBodies = [](const WireServer &s) {
+        QByteArray all;
+        for (const QByteArray &r : s.requests) {
+            if (r.startsWith("POST /api/gc/v1/enroll ")) {
+                all += requestBody(r);
+            }
+        }
+        return all;
+    };
+
+    // Another server.
+    conn.enroll(other.url(), kCode, station);
+    QTRY_VERIFY_WITH_TIMEOUT(conn.enrolled(), 15000);
+    QVERIFY(!enrollBodies(other).contains("previous_token"));
+    QCOMPARE(conn.heldFlightReports(), 1);
+    QCOMPARE(conn.flightLogsWaiting(), 0);
+    conn.disconnectFromServer();
+
+    // Same server, not relinked.
+    conn.enroll(srv.url(), kCode, station);
+    QTRY_VERIFY_WITH_TIMEOUT(conn.enrolled(), 15000);
+    QVERIFY(enrollBodies(srv).contains("earlier-token"));
+    QCOMPARE(conn.heldFlightReports(), 1);
+    QCOMPARE(conn.flightLogsWaiting(), 0);
+    QVERIFY(FleetStore::pendingFlightDetails().isEmpty());
+    conn.disconnectFromServer();
+
+    // Relinked.
+    srv.enrollReply = R"({"station_id":9,"relinked":true,"token":"rlgs_0123456789abcdefghijABCDEFGHIJ-_0123456789"})";
+    conn.enroll(srv.url(), kCode, station);
+    QTRY_VERIFY_WITH_TIMEOUT(conn.enrolled(), 15000);
+    QCOMPARE(conn.heldFlightReports(), 0);
+    QCOMPARE(conn.heldFlightLogs(), 0);
+    QCOMPARE(FleetStore::reportBatch(10).size(), 2);          // The unarmed sample is not kept.
+    QCOMPARE(FleetStore::pendingFlightDetails().size(), 1);
+    QCOMPARE(conn.flightLogsWaiting(), 1);
+
+    conn.disconnectFromServer(true);
+    QCOMPARE(conn.heldFlightReports(), 0);
+    QCOMPARE(conn.heldFlightLogs(), 0);
+    QVERIFY(FleetStore::reportBatch(10).isEmpty());
+    QString token;
+    int id = 0;
+    QVERIFY(!FleetStore::earlierSignIn(srv.url(), QString(), &token, &id));
+}

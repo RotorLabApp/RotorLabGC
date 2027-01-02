@@ -2,6 +2,13 @@
 
 RotorLab GC is built on QGroundControl. RotorLab's releases come first; the history inherited from upstream QGroundControl follows, unchanged, under [Upstream QGroundControl history](#upstream-qgroundcontrol-history).
 
+## [RotorLab GC] 5.10.0
+
+- Disconnecting or enrolling again now keeps checklists, flight reports and flight logs that have not been sent. You can send them first, keep them, save them as files, or remove them.
+- Sending to your server is more dependable.
+
+**What to do:** update before you disconnect a station or enroll it again. Send what is waiting before you disconnect: your server may not be able to take it afterward.
+
 ## [RotorLab GC] 5.9.0
 
 RotorLab GC is a modified version of QGroundControl. Changes since 5.8.0:

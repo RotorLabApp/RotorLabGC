@@ -747,7 +747,7 @@ Rectangle {
                     QGCLabel {
                         Layout.fillWidth:   true
                         wrapMode:           Text.WordWrap
-                        text:               qsTr("The AI module guides this aircraft only while the fence on it matches a signed setup bundle. Sending needs internet and can be done before you go to the field. You compare a code, then submit in your browser. A missing or refused signature changes nothing on the aircraft.")
+                        text:               qsTr("RotorLabOS guides this aircraft only while the fence on it matches a signed setup bundle. Sending needs internet and can be done before you go to the field. You compare a code, then submit in your browser. A missing or refused signature changes nothing on the aircraft.")
                     }
                     Item { objectName: "pageEnd"; Layout.preferredHeight: 1; Layout.fillWidth: true }
                 }
@@ -798,7 +798,7 @@ Rectangle {
                     anchors.fill:   parent
                     anchors.margins: root._pad / 2
                     wrapMode:       Text.WordWrap
-                    text:           qsTr("No signed bundle matches this fence yet. If you write it now, the AI module will decline to guide this aircraft.")
+                    text:           qsTr("No signed bundle matches this fence yet. If you write it now, RotorLabOS will decline to guide this aircraft.")
                     Accessible.role: Accessible.StaticText
                 }
             }

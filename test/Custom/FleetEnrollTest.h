@@ -43,5 +43,7 @@ private slots:
     /// answers turn the recording `vehicle` path on only when listed.
     void _capabilitiesTurnVehicleOn();
     void _enrollAnswerCapabilities();
+    void _checklistsSurviveEnrollAndDisconnect();
+    void _unsentReportsAndLogsSurvive();
     void _reportAckMarksFlights();
 };

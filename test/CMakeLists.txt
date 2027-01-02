@@ -67,6 +67,10 @@ if(QGC_CUSTOM_BUILD)
         Custom/RunGuardTest.h
         Custom/FleetChecklistsTest.cc
         Custom/FleetChecklistsTest.h
+        Custom/FleetDialogTest.cc
+        Custom/FleetDialogTest.h
+        Custom/HttpClientPoolTest.cc
+        Custom/HttpClientPoolTest.h
         Custom/SwarmControlTest.cc
         Custom/SwarmControlTest.h
         Custom/SwarmGroupPullTest.cc

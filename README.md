@@ -340,7 +340,7 @@ A build you make yourself is not byte-identical to our signed release and carrie
 
 ## What each release was tested on
 
-For 5.9.0, the four signatures and three checksums of the release files were checked with the commands above, the installer's Authenticode signature reads `Valid`, and the build's own NOTICE check passed.
+For 5.10.0, the four signatures and three checksums of the release files were checked with the commands above, the installer's Authenticode signature reads `Valid`, and the build's own NOTICE check passed.
 
 For 5.6.0, the four signatures and three checksums of the release files were checked with the commands above, the installer's Authenticode signature reads `Valid`, and the NOTICE inside the installer, the APK and the AppImage was compared with the NOTICE at the `v5.6.0` tag: the same text in all three.
 

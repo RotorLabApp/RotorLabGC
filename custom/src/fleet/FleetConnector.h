@@ -106,6 +106,12 @@ private:
     Q_PROPERTY(QVariantList postflightTemplates READ postflightTemplates NOTIFY checklistsChanged)
     Q_PROPERTY(QString checklistOffer   READ checklistOffer  NOTIFY checklistsChanged)
     Q_PROPERTY(int     outboxCount      READ outboxCount     NOTIFY checklistsChanged)
+    Q_PROPERTY(int     waitingChecklists   READ waitingChecklists   NOTIFY checklistsChanged)
+    Q_PROPERTY(int     refusedChecklists   READ refusedChecklists   NOTIFY checklistsChanged)
+    Q_PROPERTY(int     elsewhereChecklists READ elsewhereChecklists NOTIFY checklistsChanged)
+    Q_PROPERTY(int     droppedChecklists   READ droppedChecklists   NOTIFY checklistsChanged)
+    Q_PROPERTY(int     heldFlightReports   READ heldFlightReports   NOTIFY checklistsChanged)
+    Q_PROPERTY(int     heldFlightLogs      READ heldFlightLogs      NOTIFY checklistsChanged)
 
     // --- flight logs ---
     Q_PROPERTY(QVariantList flightLogs  READ flightLogs      NOTIFY flightLogsChanged)
@@ -209,6 +215,20 @@ public:
     /// modal, never a step to pass through.
     QString checklistOffer() const { return _checklistOffer; }
     int     outboxCount() const;
+    int     waitingChecklists() const;
+    int     refusedChecklists() const;
+    int     elsewhereChecklists() const;
+    int     droppedChecklists() const;
+    int     heldFlightReports() const;
+    int     heldFlightLogs() const;
+    /// Current count, read when the dialog opens.
+    Q_INVOKABLE int unsentFlightReports() const;
+    /// Remove the held items that cannot be sent under this sign-in.
+    Q_INVOKABLE void removeElsewhereChecklists();
+    /// Send everything unsent; the station stays enrolled.
+    Q_INVOKABLE void sendUnsentNow();
+    /// Write the held items to a new folder. Returns its path, or empty on failure.
+    Q_INVOKABLE QString saveUnsentAsFiles();
 
     /// Mint the reference for a run, once, as the crew opens it.
     Q_INVOKABLE QString newChecklistRef(const QString &kind, int sysid) const;
@@ -288,7 +308,7 @@ public:
                             const QString &name);
 
     /// Forget everything locally. Does not revoke the station server-side.
-    Q_INVOKABLE void disconnectFromServer();
+    Q_INVOKABLE void disconnectFromServer(bool removeUnsent = false);
 
     /// Stand down because the RotorLab Connector is now this station's route.
     ///

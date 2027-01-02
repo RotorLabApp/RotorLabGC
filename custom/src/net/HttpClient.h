@@ -235,6 +235,9 @@ private:
     /// True when a pin is set but the base URL is not https; fills `fail`.
     bool _pinNeedsTls(HttpReply &fail) const;
 
+    /// Use a new connection pool for the next request.
+    void _freshConnections();
+
     const TlsPolicy _policy;
     QNetworkAccessManager *_nam = nullptr;
     QString  _baseUrl;

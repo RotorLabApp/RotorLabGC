@@ -21,6 +21,10 @@ QGC_LOGGING_CATEGORY(FleetChecklistsLog, "gcs.custom.fleet.checklists")
 namespace {
 constexpr int kOutboxRetryMs = 60 * 1000;
 constexpr int kOutboxMax     = 200;
+// Server and station name of a held run. Stored with it, never sent.
+const QString kForUrl = QStringLiteral("_for_url");
+const QString kForPin = QStringLiteral("_for_pin");
+const QString kForStation = QStringLiteral("_for_station_id");
 }
 
 FleetChecklists::FleetChecklists(FleetClient *client, QObject *parent)
@@ -31,6 +35,39 @@ FleetChecklists::FleetChecklists(FleetClient *client, QObject *parent)
     connect(&_outboxTimer, &QTimer::timeout, this, &FleetChecklists::_retryOutbox);
     _outboxTimer.start();
     loadCache();
+
+    // A run without these belongs to the current enrollment.
+    if (FleetStore::enrolled()) {
+        QJsonArray box = QJsonDocument::fromJson(FleetStore::outboxJson()).array();
+        bool changed = false;
+        for (int i = 0; i < box.size(); ++i) {
+            QJsonObject o = box.at(i).toObject();
+            if (!o.contains(kForUrl)) {
+                _stampStation(o);
+                box[i] = o;
+                changed = true;
+            }
+        }
+        if (changed) {
+            FleetStore::setOutboxJson(QJsonDocument(box).toJson(QJsonDocument::Compact));
+        }
+    }
+}
+
+void FleetChecklists::_stampStation(QJsonObject &run)
+{
+    run.insert(kForUrl, FleetStore::baseUrl());
+    run.insert(kForPin, FleetStore::serverPin());
+    run.insert(kForStation, FleetStore::stationId());
+}
+
+bool FleetChecklists::_forThisStation(const QJsonObject &run)
+{
+    if (!run.contains(kForUrl)) {
+        return true;        // not held yet: it is being filed now
+    }
+    return FleetStore::madeHere(run.value(kForUrl).toString(), run.value(kForPin).toString(),
+                                run.value(kForStation).toInt());
 }
 
 void FleetChecklists::loadCache()
@@ -65,8 +102,9 @@ void FleetChecklists::reset()
 {
     _source.clear();
     _templates = {};
+    _inFlight.clear();
+    _held.clear();
     FleetStore::setChecklistTemplatesJson({});
-    FleetStore::setOutboxJson({});
     emit templatesChanged();
     emit outboxChanged();
 }
@@ -136,8 +174,18 @@ void FleetChecklists::_send(const QJsonObject &run, bool fromOutbox)
     if (!_client || !FleetStore::enrolled()) {
         return;
     }
+    // Only to the server and station the run belongs to, and only while the client points there.
+    if (!_forThisStation(run) || _client->baseUrl() != FleetStore::baseUrl()
+            || _client->pinnedSpkiSha256() != FleetStore::serverPin().trimmed().toLower()) {
+        return;
+    }
     if (_inFlight.contains(ref)) {
         return;     // the retry timer must not send a copy that is already on its way
+    }
+    // Wait until the flight's report has been sent.
+    if (!FleetStore::flightRefReported(flightRef) && FleetStore::reportQueued(flightRef)) {
+        _held.insert(ref);
+        return;
     }
     _inFlight.insert(ref);
 
@@ -190,9 +238,15 @@ void FleetChecklists::_enqueue(const QJsonObject &run)
             break;
         }
     }
-    box.append(run);
+    QJsonObject held = run;
+    _stampStation(held);
+    box.append(held);
     while (box.size() > kOutboxMax) {
+        const QString dropped = box.at(0).toObject().value(QStringLiteral("external_ref")).toString();
         box.removeAt(0);
+        ++_dropped;
+        emit logMessage(QStringLiteral("more than %1 checklists are held on this station: the oldest, %2, was dropped and will NOT be filed")
+                            .arg(kOutboxMax).arg(dropped));
     }
     FleetStore::setOutboxJson(QJsonDocument(box).toJson(QJsonDocument::Compact));
     emit logMessage(QStringLiteral("checklist %1 kept on this station until the server has answered").arg(ref));
@@ -218,7 +272,7 @@ int FleetChecklists::refusedCount() const
 {
     int n = 0;
     for (const QJsonValue &v : QJsonDocument::fromJson(FleetStore::outboxJson()).array()) {
-        if (v.toObject().contains(QStringLiteral("refused_reason"))) {
+        if (v.toObject().contains(QStringLiteral("refused_reason")) && _forThisStation(v.toObject())) {
             ++n;
         }
     }
@@ -232,6 +286,7 @@ void FleetChecklists::_dropFromOutbox(const QString &externalRef)
         if (box.at(i).toObject().value(QStringLiteral("external_ref")).toString() == externalRef) {
             box.removeAt(i);
             FleetStore::setOutboxJson(QJsonDocument(box).toJson(QJsonDocument::Compact));
+            FleetStore::pruneHeld();
             emit outboxChanged();
             return;
         }
@@ -241,6 +296,77 @@ void FleetChecklists::_dropFromOutbox(const QString &externalRef)
 int FleetChecklists::outboxCount() const
 {
     return QJsonDocument::fromJson(FleetStore::outboxJson()).array().size();
+}
+
+int FleetChecklists::waitingCount() const
+{
+    int n = 0;
+    for (const QJsonValue &v : QJsonDocument::fromJson(FleetStore::outboxJson()).array()) {
+        const QJsonObject o = v.toObject();
+        if (!o.contains(QStringLiteral("refused_reason")) && _forThisStation(o)) {
+            ++n;
+        }
+    }
+    return n;
+}
+
+int FleetChecklists::elsewhereCount() const
+{
+    int n = 0;
+    for (const QJsonValue &v : QJsonDocument::fromJson(FleetStore::outboxJson()).array()) {
+        const QJsonObject o = v.toObject();
+        if (!_forThisStation(o)) {
+            ++n;
+        }
+    }
+    return n;
+}
+
+QJsonArray FleetChecklists::elsewhereRuns() const
+{
+    QJsonArray out;
+    for (const QJsonValue &v : QJsonDocument::fromJson(FleetStore::outboxJson()).array()) {
+        QJsonObject o = v.toObject();
+        if (!_forThisStation(o)) {
+            o.remove(kForUrl);
+            o.remove(kForPin);
+            o.remove(kForStation);
+            out.append(o);
+        }
+    }
+    return out;
+}
+
+void FleetChecklists::removeElsewhere()
+{
+    const QJsonArray box = QJsonDocument::fromJson(FleetStore::outboxJson()).array();
+    QJsonArray keep;
+    for (const QJsonValue &v : box) {
+        if (FleetStore::enrolled() && _forThisStation(v.toObject())) {
+            keep.append(v);
+        }
+    }
+    if (keep.size() == box.size()) {
+        return;
+    }
+    FleetStore::setOutboxJson(keep.isEmpty() ? QByteArray() : QJsonDocument(keep).toJson(QJsonDocument::Compact));
+    emit logMessage(QStringLiteral("%1 held checklist(s) removed by the user, not filed").arg(box.size() - keep.size()));
+    emit outboxChanged();
+}
+
+void FleetChecklists::sendReleased()
+{
+    if (_held.isEmpty() || !FleetStore::enrolled()) {
+        return;
+    }
+    const QSet<QString> held = std::exchange(_held, {});
+    for (const QJsonValue &v : QJsonDocument::fromJson(FleetStore::outboxJson()).array()) {
+        const QJsonObject o = v.toObject();
+        if (held.contains(o.value(QStringLiteral("external_ref")).toString())
+                && !o.contains(QStringLiteral("refused_reason"))) {
+            _send(o, true);     // Held again while its report is queued.
+        }
+    }
 }
 
 void FleetChecklists::_retryOutbox()

@@ -43,6 +43,8 @@
 #include "SwarmControlTest.h"
 #include "SwarmPlanningTest.h"
 #include "FleetChecklistsTest.h"
+#include "FleetDialogTest.h"
+#include "HttpClientPoolTest.h"
 #include "SwarmGroupPullTest.h"
 #include "SwarmVideoTest.h"
 #include "TakEnrollWireTest.h"
@@ -226,6 +228,8 @@ int runTests(bool stress, QStringView unitTestOptions)
     UT_REGISTER_TEST(RunGuardTest)
     UT_REGISTER_TEST(SwarmControlTest)
     UT_REGISTER_TEST(FleetChecklistsTest)
+    UT_REGISTER_TEST(FleetDialogTest)
+    UT_REGISTER_TEST(HttpClientPoolTest)
     UT_REGISTER_TEST(SwarmPlanningTest)
     UT_REGISTER_TEST(SwarmGroupPullTest)
     UT_REGISTER_TEST(SwarmVideoTest)

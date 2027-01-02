@@ -55,7 +55,10 @@ public:
 
     void loadCache();
     void setTemplates(const QJsonArray &templates);
+    /// Forget the templates. The outbox stays.
     void reset();
+    /// Forget which sends are under way.
+    void abandonSends() { _inFlight.clear(); _held.clear(); }
 
     /// Generate the reference for a run. Called once when the crew opens the
     /// checklist; the caller stores it and uses it for every send after.
@@ -64,7 +67,22 @@ public:
     /// File a completed run. Queued to the outbox if it cannot be sent now.
     void file(const QJsonObject &run);
 
+    /// All held checklists.
     int  outboxCount() const;
+    /// Held for this server and station, not yet sent.
+    int  waitingCount() const;
+    /// Held for another server or station name; not sent.
+    int  elsewhereCount() const;
+    /// Remove those; all of them when not enrolled.
+    void removeElsewhere();
+    /// Try every held checklist now.
+    void sendNow() { _retryOutbox(); }
+    /// Send the checklists that waited for a report.
+    void sendReleased();
+    /// The runs elsewhereCount() counts, without the local fields.
+    QJsonArray elsewhereRuns() const;
+    /// Dropped over the outbox limit since start.
+    int  droppedCount() const { return _dropped; }
     /// Checklists the server refused: kept on this station, never sent again (G130).
     int  refusedCount() const;
 
@@ -81,10 +99,15 @@ private:
     void _enqueue(const QJsonObject &run);
     void _dropFromOutbox(const QString &externalRef);
     void _markRefused(const QString &externalRef, const QString &why);
+    /// True when a held run was made under the server and station name in the settings.
+    static bool _forThisStation(const QJsonObject &run);
+    static void _stampStation(QJsonObject &run);
 
     FleetClient *_client = nullptr;
     QJsonArray   _templates;
     QString      _source;
     QTimer       _outboxTimer;      ///< 60 s
     QSet<QString> _inFlight;        ///< external_refs being sent now (G130)
+    QSet<QString> _held;            /// external_refs waiting for their flight's report
+    int          _dropped = 0;
 };

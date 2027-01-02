@@ -453,7 +453,7 @@ try {
     } else {
         if (-not (Get-TagNumeric $Tag)) { Fail "-Tag must be vX.Y.Z (got '$Tag'); use -DryRun for a test tag" }
         $n = Get-TagNumeric $Tag
-        if ($n[0] -gt 9 -or $n[1] -gt 9 -or $n[2] -gt 99) { Fail "$Tag is outside what the Android version code allows (major and minor up to 9, patch up to 99)" }
+        if ($n[0] -gt 9 -or $n[1] -gt 99 -or $n[2] -gt 99 -or ($n[1] -gt 9 -and $n[2] -ne 0)) { Fail "$Tag is outside what the Android version code allows (major up to 9, minor and patch up to 99, patch 0 when the minor has two digits)" }
     }
 
     if (-not (Test-Path (Join-Path $SourceDir 'CMakeLists.txt'))) { Fail "no CMakeLists.txt in $SourceDir" }

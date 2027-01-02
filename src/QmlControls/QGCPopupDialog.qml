@@ -55,6 +55,8 @@ Popup {
     property var    dialogProperties
     property bool   destroyOnClose:         true
     property bool   preventClose:           false
+    /// Tab reaches Cancel and Ok, Enter presses the focused one, Cancel has focus on open.
+    property bool   keyboardButtons:        false
     
     readonly property real headerMinWidth: titleLable.implicitWidth + rejectButton.width + acceptButton.width + titleRowLayout.spacing * 2
 
@@ -95,6 +97,14 @@ Popup {
         Qt.inputMethod.hide()
         if (destroyOnClose) {
             root.destroy()
+        }
+    }
+
+    function focusOk()      { acceptButton.forceActiveFocus(Qt.TabFocusReason) }
+
+    onOpened: {
+        if (keyboardButtons) {
+            rejectButton.forceActiveFocus(Qt.TabFocusReason)
         }
     }
 
@@ -228,6 +238,18 @@ Popup {
                 id:                     rejectButton
                 onClicked:              _reject()
                 Layout.minimumWidth:    height * 1.5
+                focusPolicy:            root.keyboardButtons ? Qt.StrongFocus : Qt.ClickFocus
+                Keys.enabled:           root.keyboardButtons
+                Keys.onReturnPressed:   _reject()
+                Keys.onEnterPressed:    _reject()
+                Rectangle {
+                    anchors.fill:       parent
+                    anchors.margins:    -3
+                    color:              "transparent"
+                    border.width:       2
+                    border.color:       qgcPal.text
+                    visible:            root.keyboardButtons && rejectButton.activeFocus
+                }
             }
 
             QGCButton {
@@ -235,6 +257,18 @@ Popup {
                 primary:                true
                 onClicked:              _accept()
                 Layout.minimumWidth:    height * 1.5
+                focusPolicy:            root.keyboardButtons ? Qt.StrongFocus : Qt.ClickFocus
+                Keys.enabled:           root.keyboardButtons
+                Keys.onReturnPressed:   _accept()
+                Keys.onEnterPressed:    _accept()
+                Rectangle {
+                    anchors.fill:       parent
+                    anchors.margins:    -3
+                    color:              "transparent"
+                    border.width:       2
+                    border.color:       qgcPal.text
+                    visible:            root.keyboardButtons && acceptButton.activeFocus
+                }
             }
         }
 

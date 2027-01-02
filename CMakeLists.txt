@@ -463,8 +463,11 @@ elseif(ANDROID)
     if(${CMAKE_PROJECT_VERSION_MAJOR} GREATER 9)
         message(FATAL_ERROR "Major version larger than 1 digit: ${CMAKE_PROJECT_VERSION_MAJOR}")
     endif()
-    if(${CMAKE_PROJECT_VERSION_MINOR} GREATER 9)
-        message(FATAL_ERROR "Minor version larger than 1 digit: ${CMAKE_PROJECT_VERSION_MINOR}")
+    if(${CMAKE_PROJECT_VERSION_MINOR} GREATER 99)
+        message(FATAL_ERROR "Minor version larger than 2 digits: ${CMAKE_PROJECT_VERSION_MINOR}")
+    endif()
+    if(${CMAKE_PROJECT_VERSION_MINOR} GREATER 9 AND NOT ${CMAKE_PROJECT_VERSION_PATCH} EQUAL 0)
+        message(FATAL_ERROR "A two-digit minor version has no patch digits in the Android version code")
     endif()
     if(${CMAKE_PROJECT_VERSION_PATCH} GREATER 99)
         message(FATAL_ERROR "Patch version larger than 2 digits: ${CMAKE_PROJECT_VERSION_PATCH}")
@@ -487,6 +490,11 @@ elseif(ANDROID)
 
     # Version code format: BBMIPPDDD (B=Bitness, M=Major, I=Minor, P=Patch, D=Dev) - Dev not currently supported and always 000
     set(ANDROID_VERSION_CODE "${ANDROID_BITNESS_CODE}${CMAKE_PROJECT_VERSION_MAJOR}${CMAKE_PROJECT_VERSION_MINOR}${ANDROID_PATCH_VERSION}000")
+    # A two-digit minor takes the place of the patch digits after a 9, so the code stays nine digits and above M.9.0:
+    # 5.9.0 is 665900000, 5.10.0 is 665910000, 6.0.0 is 666000000.
+    if(${CMAKE_PROJECT_VERSION_MINOR} GREATER 9)
+        set(ANDROID_VERSION_CODE "${ANDROID_BITNESS_CODE}${CMAKE_PROJECT_VERSION_MAJOR}9${CMAKE_PROJECT_VERSION_MINOR}000")
+    endif()
     message(STATUS "Android version code: ${ANDROID_VERSION_CODE}")
 
     set_target_properties(${CMAKE_PROJECT_NAME}

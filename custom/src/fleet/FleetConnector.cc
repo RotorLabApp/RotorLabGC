@@ -8,6 +8,12 @@
 #include "FleetChecklists.h"
 #include "FleetLogs.h"
 #include "FleetStore.h"
+#include "SettingsManager.h"
+#include "AppSettings.h"
+#include <QtCore/QSaveFile>
+#include <QtCore/QFileInfo>
+#include <QtCore/QFile>
+#include <QtCore/QDir>
 #include "FleetTelemetry.h"
 #include "tak/TakManager.h"
 
@@ -229,6 +235,7 @@ void FleetConnector::setSuspendedByRotorLab(bool suspended)
         // stop every loop. Nothing is cleared: the token, roster, checklist
         // outbox, and log queue all stay exactly as they are.
         _client->reset();
+        _checklists->abandonSends();
         _setState(NotConnected);
         _log(QStringLiteral("standing down - the RotorLab Connector is this station's route"));
     } else if (FleetStore::enrolled()) {
@@ -512,13 +519,21 @@ void FleetConnector::enroll(const QString &address, const QString &code,
     // The pin is in force from the first byte: the client checks the server
     // key after the handshake and before the request is written.
     _client->reset();
+    _checklists->abandonSends();
     _client->setBaseUrl(base);
     _client->setToken({});
     _client->setPinnedSpkiSha256(parsed.pin);
 
     const QString pin = parsed.pin;
-    _client->postUnauthenticated(QStringLiteral("/api/gc/v1/enroll"), enrollBody(parsed.code, name),
-                                 [this, base, name, pin](const FleetReply &r) {
+    // Proof of the earlier sign-in to this server, while something is held.
+    QJsonObject body = enrollBody(parsed.code, name);
+    QString proof;
+    int earlier = 0;
+    if (FleetStore::earlierSignIn(base, pin, &proof, &earlier)) {
+        body.insert(QStringLiteral("previous_token"), proof);
+    }
+    _client->postUnauthenticated(QStringLiteral("/api/gc/v1/enroll"), body,
+                                 [this, base, name, pin, earlier](const FleetReply &r) {
         _setBusy(false);
         _log(r.pinRefused ? QStringLiteral("enroll: refused before sending, the server key does not match the pin")
                           : QStringLiteral("enroll: HTTP %1").arg(r.status));
@@ -537,6 +552,7 @@ void FleetConnector::enroll(const QString &address, const QString &code,
             return;
         }
 
+        FleetStore::holdUnsent();
         _logs->reset();
         _checklists->reset();
         _pilots.clear();
@@ -551,22 +567,101 @@ void FleetConnector::enroll(const QString &address, const QString &code,
         // G118: what this server can do, from its enroll answer
         FleetStore::setServerCapabilities(FleetStore::capabilitiesIn(r.body));
         _client->setToken(token);
+        // Restore only when the server says it relinked the earlier sign-in.
+        if (earlier > 0 && r.body.value(QStringLiteral("relinked")).toBool()) {
+            FleetStore::restoreHeld(earlier);
+            _checklists->sendNow();
+        }
+        _logs->reload();
 
         _log(QStringLiteral("enrolled as station %1").arg(stationId));
+        if (_checklists->elsewhereCount() > 0) {
+            _log(QStringLiteral("%1 checklist(s) held on this station are from another sign-in this server cannot take: kept, not sent")
+                     .arg(_checklists->elsewhereCount()));
+        }
+        emit checklistsChanged();
         emit identityChanged();
         _setState(FirstSync);
         _startFirstSync();
     });
 }
 
-void FleetConnector::disconnectFromServer()
+int FleetConnector::heldFlightReports() const   { return FleetStore::heldFlightReports(); }
+int FleetConnector::heldFlightLogs() const      { return FleetStore::heldFlightLogs(); }
+int FleetConnector::unsentFlightReports() const { return FleetStore::unsentFlightReports(); }
+
+void FleetConnector::removeElsewhereChecklists()
+{
+    _checklists->removeElsewhere();
+    FleetStore::removeHeld();
+    emit checklistsChanged();
+}
+
+void FleetConnector::sendUnsentNow()
+{
+    if (!enrolled() || _state != Connected) {
+        return;
+    }
+    _checklists->sendNow();
+    _telemetryTick();
+    _flushFlightDetails();
+    _logs->sendNow();
+}
+
+QString FleetConnector::saveUnsentAsFiles()
+{
+    AppSettings *const app = SettingsManager::instance() ? SettingsManager::instance()->appSettings() : nullptr;
+    const QString base = app ? app->logSavePath() : QString();
+    const QString dir = QStringLiteral("%1/Unsent-%2").arg(base, QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd-HHmmss")));
+    if (base.isEmpty() || !QDir().mkpath(dir)) {
+        _log(QStringLiteral("could not make a folder to save the unsent items"));
+        return {};
+    }
+    auto write = [&dir](const QString &name, const QJsonArray &data) {
+        QSaveFile f(dir + QLatin1Char('/') + name);
+        return f.open(QIODevice::WriteOnly) && f.write(QJsonDocument(data).toJson()) >= 0 && f.commit();
+    };
+    const QJsonArray held = FleetStore::heldForExport();
+    QJsonArray samples, details, logs;
+    for (const QJsonValue &v : held) {
+        const QJsonObject b = v.toObject();
+        for (const QJsonValue &s : b.value(QStringLiteral("samples")).toArray()) samples.append(s);
+        for (const QJsonValue &d : b.value(QStringLiteral("details")).toArray()) details.append(d);
+        for (const QJsonValue &l : b.value(QStringLiteral("logs")).toArray()) logs.append(l);
+    }
+    bool ok = write(QStringLiteral("checklists.json"), _checklists->elsewhereRuns())
+           && write(QStringLiteral("flight-reports.json"), samples)
+           && write(QStringLiteral("flight-details.json"), details)
+           && write(QStringLiteral("flight-logs.json"), logs);
+    for (const QJsonValue &l : logs) {
+        const QString from = l.toObject().value(QStringLiteral("path")).toString();
+        if (!from.isEmpty() && QFile::exists(from)) {
+            ok = QFile::copy(from, dir + QLatin1Char('/') + QFileInfo(from).fileName()) && ok;
+        }
+    }
+    if (!ok) {
+        _log(QStringLiteral("some unsent items could not be saved to %1; nothing was removed").arg(dir));
+        return {};
+    }
+    _log(QStringLiteral("unsent items saved to %1").arg(dir));
+    return dir;
+}
+
+void FleetConnector::disconnectFromServer(bool removeUnsent)
 {
     // Order matters: drop the in-flight replies before anything else, so none
     // of them can run against the half-cleared state below.
     _client->reset();
+    if (!removeUnsent) {
+        FleetStore::holdUnsent();
+    }
     _logs->reset();
     _checklists->reset();
-    FleetStore::clearAll();
+    if (removeUnsent) {
+        FleetStore::clearAll();
+    } else {
+        FleetStore::clearForDisconnect();
+    }
     _client->setBaseUrl({});
     _client->setToken({});
     _client->setPinnedSpkiSha256({});
@@ -575,6 +670,7 @@ void FleetConnector::disconnectFromServer()
     _setStatus({});
     _setState(NotConnected);
     emit identityChanged();
+    emit checklistsChanged();
 }
 
 void FleetConnector::refreshNow()
@@ -796,10 +892,11 @@ QVariantList FleetConnector::postflightTemplates() const
     return _checklists->templates(QStringLiteral("postflight"));
 }
 
-int FleetConnector::outboxCount() const
-{
-    return _checklists->outboxCount();
-}
+int FleetConnector::outboxCount() const    { return _checklists->outboxCount(); }
+int FleetConnector::waitingChecklists() const   { return _checklists->waitingCount(); }
+int FleetConnector::refusedChecklists() const   { return _checklists->refusedCount(); }
+int FleetConnector::elsewhereChecklists() const { return _checklists->elsewhereCount(); }
+int FleetConnector::droppedChecklists() const   { return _checklists->droppedCount(); }
 
 // ------------------------------------------------------------- flight logs
 
@@ -974,6 +1071,7 @@ void FleetConnector::_telemetryTick()
                       .arg(r.error);
             _setStatus(reason);
             _log(reason);
+            _checklists->sendReleased();
             return;
         }
         if (!_handleCommon(r)) {
@@ -1002,6 +1100,7 @@ void FleetConnector::_telemetryTick()
         // dropped unread, so only a batch with none refused or skipped proves
         // its samples were stored.
         FleetStore::markFlightRefsReported(FleetConnector::reportedFlightRefs(r.body, batch));
+        _checklists->sendReleased();
         if (refused > 0) {
             _log(QStringLiteral("the Fleet Server refused %1 telemetry sample(s)").arg(refused));
         }

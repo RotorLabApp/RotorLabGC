@@ -117,6 +117,13 @@ void FleetLogs::reset()
     emit modelChanged();
 }
 
+void FleetLogs::reload()
+{
+    _entries.clear();
+    _load();
+    emit modelChanged();
+}
+
 FleetLogs::Entry *FleetLogs::_entry(const QString &ref)
 {
     for (Entry &e : _entries) {

@@ -33,9 +33,40 @@ HttpClient::~HttpClient() = default;
 
 void HttpClient::setBaseUrl(const QString &url) { _baseUrl = url; }
 void HttpClient::setToken(const QString &token) { _token = token; }
-void HttpClient::reset() { ++_generation; }
+void HttpClient::reset()
+{
+    ++_generation;
+    _freshConnections();
+}
+
+// Start a new connection pool. The old one is deleted when its last request finishes.
+void HttpClient::_freshConnections()
+{
+    QNetworkAccessManager *old = _nam;
+    _nam = new QNetworkAccessManager(this);
+    const auto idle = [old]() {
+        for (const QNetworkReply *r : old->findChildren<QNetworkReply *>(Qt::FindDirectChildrenOnly)) {
+            if (!r->isFinished()) {
+                return false;
+            }
+        }
+        return true;
+    };
+    if (idle()) {
+        old->deleteLater();
+        return;
+    }
+    connect(old, &QNetworkAccessManager::finished, old, [old, idle]() {
+        if (idle()) {
+            old->deleteLater();
+        }
+    });
+}
 
 namespace {
+
+/// Lifetime of an idle connection.
+constexpr int kIdleConnectionSeconds = 5;
 
 /// The property a pin check leaves on a reply it stopped.
 constexpr char kPinRefused[] = "rlPinRefused";
@@ -287,6 +318,7 @@ QNetworkRequest HttpClient::_request(const QString &path, bool authenticated) co
     QNetworkRequest req{QUrl(_baseUrl + path)};
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                      QNetworkRequest::NoLessSafeRedirectPolicy);
+    req.setAttribute(QNetworkRequest::ConnectionCacheExpiryTimeoutSecondsAttribute, kIdleConnectionSeconds);
     if (!_pin.isEmpty()) {
         // HTTP/1.1, so nothing is negotiated or written ahead of the pin check.
         req.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
@@ -581,6 +613,11 @@ void HttpClient::_wire(QNetworkReply *reply, Handler done)
     _inFlight.append(QPointer<QNetworkReply>(reply));
     connect(reply, &QNetworkReply::finished, this,
             [this, gen, reply, done = std::move(done)]() {
+        // No answer: use a new pool.
+        if (reply->manager() == _nam && reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 0
+                && (reply->error() == QNetworkReply::OperationCanceledError || reply->error() == QNetworkReply::TimeoutError)) {
+            _freshConnections();
+        }
         // Belongs to a session that has since been torn down. Free it and say
         // nothing: answering would let a dead session move the state machine.
         if (gen != _generation) {

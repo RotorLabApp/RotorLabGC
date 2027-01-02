@@ -7,6 +7,7 @@
 #include "FleetStore.h"
 
 #include <QtCore/QJsonDocument>
+#include <QtCore/QSet>
 #include <QtCore/QSettings>
 #include <QtCore/QStringList>
 
@@ -40,6 +41,7 @@ constexpr auto kRecentCrews = "recentCrews";
 constexpr auto kCrewShown  = "crewScreenShownAt";
 constexpr auto kOutbox     = "outbox";
 constexpr auto kLogQueue   = "logQueue";
+constexpr auto kHeld       = "heldUnsent";
 constexpr auto kCollectLogs = "collectLogs";
 
 constexpr int kRecentMax = 8;
@@ -285,6 +287,17 @@ bool FleetStore::flightRefReported(const QString &flightRef)
         .array().contains(QJsonValue(flightRef));
 }
 
+bool FleetStore::reportQueued(const QString &flightRef)
+{
+    for (const QJsonValue &v : QJsonDocument::fromJson(readValue(kReportQueue).toByteArray()).array()) {
+        const QJsonObject o = v.toObject();
+        if (o.value(QStringLiteral("armed")).toBool() && o.value(QStringLiteral("flight_ref")).toString() == flightRef) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void FleetStore::markFlightRefsReported(const QStringList &flightRefs)
 {
     if (flightRefs.isEmpty()) {
@@ -311,7 +324,7 @@ void FleetStore::markFlightRefsReported(const QStringList &flightRefs)
 void FleetStore::resetStationState()
 {
     for (const char *key : {kRoster, kTemplates, kReportQueue, kSampleSequence,
-                            kFlightStates, kFlightDetails, kReportedFlightRefs, kOutbox,
+                            kFlightStates, kFlightDetails, kReportedFlightRefs,
                             kLogQueue, kCapabilities}) {
         writeValue(key, {});
     }
@@ -358,4 +371,270 @@ void FleetStore::clearAll()
     s.remove(QString());        // the whole group
     s.endGroup();
     s.sync();
+}
+
+void FleetStore::clearForDisconnect()
+{
+    const QByteArray outbox = outboxJson();
+    const QByteArray held = readValue(kHeld).toByteArray();
+    clearAll();
+    if (!outbox.isEmpty()) {
+        setOutboxJson(outbox);
+    }
+    if (!held.isEmpty()) {
+        writeValue(kHeld, held);
+    }
+}
+
+// ---------------------------------------------------------------- held unsent
+
+bool FleetStore::sameServer(const QString &url, const QString &pin, const QString &otherUrl, const QString &otherPin)
+{
+    // Compare pins when both have one, else addresses.
+    if (!pin.isEmpty() && !otherPin.isEmpty()) {
+        return pin.compare(otherPin, Qt::CaseInsensitive) == 0;
+    }
+    return !url.isEmpty() && url.compare(otherUrl, Qt::CaseInsensitive) == 0;
+}
+
+bool FleetStore::madeHere(const QString &url, const QString &pin, int station)
+{
+    // Same server and same station number.
+    return enrolled() && station == stationId() && sameServer(url, pin, baseUrl(), serverPin());
+}
+
+namespace {
+
+/// Flight refs of armed samples and of details.
+QSet<QString> flightsIn(const QJsonArray &samples, const QJsonArray &details)
+{
+    QSet<QString> refs;
+    for (const QJsonValue &v : samples) {
+        const QJsonObject o = v.toObject();
+        const QString ref = o.value(QStringLiteral("flight_ref")).toString();
+        if (!ref.isEmpty() && o.value(QStringLiteral("armed")).toBool()) {
+            refs.insert(ref);
+        }
+    }
+    for (const QJsonValue &v : details) {
+        const QString ref = v.toObject().value(QStringLiteral("flight_ref")).toString();
+        if (!ref.isEmpty()) {
+            refs.insert(ref);
+        }
+    }
+    return refs;
+}
+
+QJsonArray readArray(const char *key)
+{
+    return QJsonDocument::fromJson(readValue(key).toByteArray()).array();
+}
+
+void writeArray(const char *key, const QJsonArray &a)
+{
+    writeValue(key, a.isEmpty() ? QByteArray() : QJsonDocument(a).toJson(QJsonDocument::Compact));
+}
+
+/// True when `run` of the checklist outbox was made under the bucket's sign-in.
+bool inBucket(const QJsonObject &run, const QJsonObject &b)
+{
+    return run.value(QStringLiteral("_for_station_id")).toInt() == b.value(QStringLiteral("station_id")).toInt()
+        && FleetStore::sameServer(run.value(QStringLiteral("_for_url")).toString(), run.value(QStringLiteral("_for_pin")).toString(),
+                                  b.value(QStringLiteral("url")).toString(), b.value(QStringLiteral("pin")).toString());
+}
+
+void append(QJsonObject &bucket, const QString &key, const QJsonArray &more)
+{
+    QJsonArray a = bucket.value(key).toArray();
+    for (const QJsonValue &v : more) {
+        a.append(v);
+    }
+    bucket.insert(key, a);
+}
+
+} // namespace
+
+int FleetStore::unsentFlightReports()
+{
+    return flightsIn(readArray(kReportQueue), readArray(kFlightDetails)).size();
+}
+
+void FleetStore::holdUnsent()
+{
+    if (baseUrl().isEmpty()) {
+        return;
+    }
+    const QJsonArray queue = readArray(kReportQueue);
+    const QJsonArray details = readArray(kFlightDetails);
+    const QJsonArray logs = readArray(kLogQueue);
+    const QSet<QString> flights = flightsIn(queue, details);
+    // Keep only samples that belong to a flight.
+    QJsonArray samples;
+    for (const QJsonValue &v : queue) {
+        if (flights.contains(v.toObject().value(QStringLiteral("flight_ref")).toString())) {
+            samples.append(v);
+        }
+    }
+
+    QJsonObject mine;
+    mine.insert(QStringLiteral("url"), baseUrl());
+    mine.insert(QStringLiteral("pin"), serverPin());
+    mine.insert(QStringLiteral("station_id"), stationId());
+    bool checklists = false;
+    for (const QJsonValue &v : QJsonDocument::fromJson(outboxJson()).array()) {
+        checklists = checklists || inBucket(v.toObject(), mine);
+    }
+    if (samples.isEmpty() && details.isEmpty() && logs.isEmpty() && !checklists) {
+        return;
+    }
+
+    QJsonArray held = readArray(kHeld);
+    QJsonObject bucket = mine;
+    for (int i = held.size() - 1; i >= 0; --i) {
+        const QJsonObject b = held.at(i).toObject();
+        if (b.value(QStringLiteral("station_id")).toInt() == stationId()
+                && sameServer(b.value(QStringLiteral("url")).toString(), b.value(QStringLiteral("pin")).toString(), baseUrl(), serverPin())) {
+            bucket = b;
+            held.removeAt(i);
+        }
+    }
+    const QString current = token();
+    if (!current.isEmpty()) {
+        bucket.insert(QStringLiteral("proof"), QString::fromLatin1(_seal(current).toBase64()));
+    }
+    append(bucket, QStringLiteral("samples"), samples);
+    append(bucket, QStringLiteral("details"), details);
+    append(bucket, QStringLiteral("logs"), logs);
+    append(bucket, QStringLiteral("reported"), readArray(kReportedFlightRefs));
+    held.append(bucket);
+    writeArray(kHeld, held);
+    // Clear the live queues.
+    writeArray(kReportQueue, {});
+    writeArray(kFlightDetails, {});
+    writeArray(kLogQueue, {});
+}
+
+bool FleetStore::earlierSignIn(const QString &url, const QString &pin, QString *proof, int *station)
+{
+    const QJsonArray held = readArray(kHeld);
+    for (int i = held.size() - 1; i >= 0; --i) {
+        const QJsonObject b = held.at(i).toObject();
+        if (!sameServer(b.value(QStringLiteral("url")).toString(), b.value(QStringLiteral("pin")).toString(), url, pin)) {
+            continue;
+        }
+        const QString token = _unseal(QByteArray::fromBase64(b.value(QStringLiteral("proof")).toString().toLatin1()));
+        if (token.isEmpty()) {
+            continue;
+        }
+        *proof = token;
+        *station = b.value(QStringLiteral("station_id")).toInt();
+        return true;
+    }
+    return false;
+}
+
+void FleetStore::restoreHeld(int earlier)
+{
+    // Checklists get the new station number.
+    QJsonArray box = QJsonDocument::fromJson(outboxJson()).array();
+    for (int i = 0; i < box.size(); ++i) {
+        QJsonObject run = box.at(i).toObject();
+        if (run.value(QStringLiteral("_for_station_id")).toInt() == earlier
+                && sameServer(run.value(QStringLiteral("_for_url")).toString(), run.value(QStringLiteral("_for_pin")).toString(),
+                              baseUrl(), serverPin())) {
+            run.insert(QStringLiteral("_for_station_id"), stationId());
+            run.remove(QStringLiteral("refused_reason"));
+            box[i] = run;
+        }
+    }
+    if (!box.isEmpty()) {
+        setOutboxJson(QJsonDocument(box).toJson(QJsonDocument::Compact));
+    }
+
+    QJsonArray keep;
+    for (const QJsonValue &v : readArray(kHeld)) {
+        const QJsonObject b = v.toObject();
+        if (b.value(QStringLiteral("station_id")).toInt() != earlier
+                || !sameServer(b.value(QStringLiteral("url")).toString(), b.value(QStringLiteral("pin")).toString(),
+                               baseUrl(), serverPin())) {
+            keep.append(b);
+            continue;
+        }
+        QStringList reported;
+        for (const QJsonValue &r : b.value(QStringLiteral("reported")).toArray()) {
+            reported << r.toString();
+        }
+        markFlightRefsReported(reported);
+        const QJsonArray samples = b.value(QStringLiteral("samples")).toArray();
+        if (!samples.isEmpty() && !enqueueReportSamples(samples)) {     // Sequence numbers are assigned anew.
+            keep.append(b);
+            continue;
+        }
+        for (const QJsonValue &d : b.value(QStringLiteral("details")).toArray()) {
+            enqueueFlightDetails(d.toObject());
+        }
+        QJsonArray logs = readArray(kLogQueue);
+        for (const QJsonValue &l : b.value(QStringLiteral("logs")).toArray()) {
+            logs.append(l);
+        }
+        writeArray(kLogQueue, logs);
+    }
+    writeArray(kHeld, keep);
+}
+
+void FleetStore::pruneHeld()
+{
+    const QJsonArray box = QJsonDocument::fromJson(outboxJson()).array();
+    QJsonArray keep;
+    const QJsonArray held = readArray(kHeld);
+    for (const QJsonValue &v : held) {
+        const QJsonObject b = v.toObject();
+        bool something = !b.value(QStringLiteral("samples")).toArray().isEmpty()
+                      || !b.value(QStringLiteral("details")).toArray().isEmpty()
+                      || !b.value(QStringLiteral("logs")).toArray().isEmpty();
+        for (const QJsonValue &run : box) {
+            something = something || inBucket(run.toObject(), b);
+        }
+        if (something) {
+            keep.append(b);
+        }
+    }
+    if (keep.size() != held.size()) {
+        writeArray(kHeld, keep);
+    }
+}
+
+void FleetStore::removeHeld()
+{
+    writeArray(kHeld, {});
+}
+
+QJsonArray FleetStore::heldForExport()
+{
+    QJsonArray out;
+    for (const QJsonValue &v : readArray(kHeld)) {
+        QJsonObject b = v.toObject();
+        b.remove(QStringLiteral("proof"));
+        out.append(b);
+    }
+    return out;
+}
+
+int FleetStore::heldFlightReports()
+{
+    int n = 0;
+    for (const QJsonValue &v : readArray(kHeld)) {
+        const QJsonObject b = v.toObject();
+        n += flightsIn(b.value(QStringLiteral("samples")).toArray(), b.value(QStringLiteral("details")).toArray()).size();
+    }
+    return n;
+}
+
+int FleetStore::heldFlightLogs()
+{
+    int n = 0;
+    for (const QJsonValue &v : readArray(kHeld)) {
+        n += v.toObject().value(QStringLiteral("logs")).toArray().size();
+    }
+    return n;
 }

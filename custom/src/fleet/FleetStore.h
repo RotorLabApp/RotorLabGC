@@ -81,6 +81,8 @@ public:
     static void        completeFlightDetails(const QString &flightRef);
 
     static bool        flightRefReported(const QString &flightRef);
+    /// True while an armed sample of this flight is queued.
+    static bool        reportQueued(const QString &flightRef);
     static void        markFlightRefsReported(const QStringList &flightRefs);
     static void        resetStationState();
 
@@ -129,6 +131,30 @@ public:
 
     /// Forget everything. Local only; does not revoke the station server-side.
     static void clearAll();
+    /// Clear everything except held items.
+    static void clearForDisconnect();
+
+    // --- held unsent items ---
+    /// True when both name the same server.
+    static bool sameServer(const QString &url, const QString &pin, const QString &otherUrl, const QString &otherPin);
+    /// True when server and station number match the current sign-in.
+    static bool madeHere(const QString &url, const QString &pin, int station);
+    /// Set unsent reports and logs aside, with this token as proof for a later enroll.
+    static void holdUnsent();
+    /// Token and station number to send when enrolling with `url`, or false.
+    static bool earlierSignIn(const QString &url, const QString &pin, QString *token, int *station);
+    /// Put back what station `earlier` held.
+    static void restoreHeld(int earlier);
+    /// Drop empty entries.
+    static void pruneHeld();
+    /// Delete everything held.
+    static void removeHeld();
+    /// Held reports and logs, without tokens.
+    static QJsonArray heldForExport();
+    static int  heldFlightReports();
+    static int  heldFlightLogs();
+    /// Flights in the live queues.
+    static int  unsentFlightReports();
 
 private:
     /// Seal/unseal the token for storage. DPAPI on Windows; identity elsewhere,

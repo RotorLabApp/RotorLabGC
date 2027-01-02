@@ -6,6 +6,7 @@
 
 #include <QtTest/QTest>
 #include <QtCore/QJsonArray>
+#include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
 #include <QtNetwork/QTcpServer>
 #include <QtNetwork/QTcpSocket>
@@ -64,6 +65,7 @@ struct Station
         FleetStore::setOutboxJson({});
         FleetStore::setBaseUrl(srv.url());                 // the station's own settings: enrolled() reads the token
         FleetStore::setToken(QStringLiteral("test-token"));
+        FleetStore::setServerPin(QString());
         client.setBaseUrl(srv.url());
         client.setToken(QStringLiteral("test-token"));
     }
@@ -131,4 +133,150 @@ void FleetChecklistsTest::_refusedForBadRequestIsKeptAndNotResent()
     QMetaObject::invokeMethod(&st.lists, "_retryOutbox");
     QTest::qWait(500);
     QVERIFY(st.srv.held.isEmpty());
+}
+
+namespace {
+/// Enroll the station with `url` and point the client there.
+void enrollWith(Station &st, const QString &url)
+{
+    FleetStore::setBaseUrl(url);
+    FleetStore::setToken(QStringLiteral("test-token"));
+    st.client.setBaseUrl(url);
+    st.client.setToken(QStringLiteral("test-token"));
+}
+
+/// File a run and answer 503, so it stays held.
+void holdOne(Station &st, const QString &ref)
+{
+    st.lists.file(checklistRun(ref));
+    QTRY_VERIFY_WITH_TIMEOUT(!st.srv.held.isEmpty(), 5000);
+    QTest::qWait(100);
+    st.srv.answer(503);
+    QTest::qWait(300);
+}
+}
+
+void FleetChecklistsTest::_keptThroughDisconnectAndSentToTheSameServer()
+{
+    Station st;
+    holdOne(st, QStringLiteral("ref-7"));
+    st.client.reset();
+    st.lists.reset();
+    FleetStore::clearForDisconnect();
+    QVERIFY(!FleetStore::enrolled());
+    QCOMPARE(st.lists.outboxCount(), 1);
+
+    enrollWith(st, st.srv.url());
+    QCOMPARE(st.lists.waitingCount(), 1);
+    QMetaObject::invokeMethod(&st.lists, "_retryOutbox");
+    QTRY_VERIFY_WITH_TIMEOUT(!st.srv.held.isEmpty(), 5000);
+    QTest::qWait(100);
+    st.srv.answer(200);
+    QTRY_COMPARE_WITH_TIMEOUT(st.lists.outboxCount(), 0, 5000);
+}
+
+void FleetChecklistsTest::_neverSentToAnotherServer()
+{
+    Station st;
+    holdOne(st, QStringLiteral("ref-8"));
+    HoldingServer other;
+    FleetStore::clearForDisconnect();
+    enrollWith(st, other.url());
+    QCOMPARE(st.lists.waitingCount(), 0);
+    QCOMPARE(st.lists.elsewhereCount(), 1);
+    QMetaObject::invokeMethod(&st.lists, "_retryOutbox");
+    QTest::qWait(700);
+    QVERIFY(other.held.isEmpty());
+    QCOMPARE(st.lists.outboxCount(), 1);
+}
+
+void FleetChecklistsTest::_notSentWhileTheClientPointsElsewhere()
+{
+    Station st;
+    holdOne(st, QStringLiteral("ref-9"));
+    HoldingServer other;
+    st.client.setBaseUrl(other.url());          // Client and stored server differ.
+    QMetaObject::invokeMethod(&st.lists, "_retryOutbox");
+    QTest::qWait(700);
+    QVERIFY(other.held.isEmpty());
+    QCOMPARE(st.lists.outboxCount(), 1);
+}
+
+void FleetChecklistsTest::_heldBy590BelongsToThisEnrollment()
+{
+    Station st;
+    FleetStore::setOutboxJson(QJsonDocument(QJsonArray{checklistRun(QStringLiteral("ref-10"))}).toJson());
+    FleetChecklists upgraded(&st.client);
+    QCOMPARE(upgraded.waitingCount(), 1);
+    HoldingServer other;
+    enrollWith(st, other.url());
+    QCOMPARE(upgraded.waitingCount(), 0);
+    QCOMPARE(upgraded.elsewhereCount(), 1);
+}
+
+void FleetChecklistsTest::_droppingOverTheLimitIsCounted()
+{
+    Station st;
+    FleetStore::setToken(QString());
+    for (int i = 0; i < 201; ++i) {
+        st.lists.file(checklistRun(QStringLiteral("many-%1").arg(i)));
+    }
+    QCOMPARE(st.lists.outboxCount(), 200);
+    QCOMPARE(st.lists.droppedCount(), 1);
+}
+
+void FleetChecklistsTest::_anotherStationNameIsNotSentAndCanBeRemoved()
+{
+    Station st;
+    FleetStore::setStationId(4);
+    holdOne(st, QStringLiteral("ref-11"));
+    FleetStore::clearForDisconnect();
+    enrollWith(st, st.srv.url());
+    FleetStore::setStationId(9);                // New station number.
+    QCOMPARE(st.lists.elsewhereCount(), 1);
+    QMetaObject::invokeMethod(&st.lists, "_retryOutbox");
+    QTest::qWait(700);
+    QVERIFY(st.srv.held.isEmpty());
+    QCOMPARE(st.lists.elsewhereRuns().size(), 1);
+    QVERIFY(!st.lists.elsewhereRuns().at(0).toObject().contains(QStringLiteral("_for_url")));
+    st.lists.removeElsewhere();
+    QCOMPARE(st.lists.outboxCount(), 0);
+    FleetStore::setStationId(0);
+}
+
+void FleetChecklistsTest::_heldUntilItsFlightIsReported()
+{
+    Station st;
+    const QString flight = QStringLiteral("flight-held");
+    QVERIFY(FleetStore::enqueueReportSamples(QJsonArray{QJsonObject{{QStringLiteral("flight_ref"), flight},
+                                                                     {QStringLiteral("armed"), true}}}));
+    QJsonObject run = checklistRun(QStringLiteral("ref-12"));
+    run.insert(QStringLiteral("flight_ref"), flight);
+    st.lists.file(run);
+    QMetaObject::invokeMethod(&st.lists, "_retryOutbox");
+    QTest::qWait(700);
+    QVERIFY(st.srv.held.isEmpty());
+    QCOMPARE(st.lists.waitingCount(), 1);
+
+    FleetStore::acknowledgeReportSamples(1);
+    FleetStore::markFlightRefsReported({flight});
+    st.lists.sendReleased();
+    QTRY_VERIFY_WITH_TIMEOUT(!st.srv.held.isEmpty(), 5000);
+    QTest::qWait(100);
+    st.srv.answer(200);
+    QTRY_COMPARE_WITH_TIMEOUT(st.lists.outboxCount(), 0, 5000);
+}
+
+void FleetChecklistsTest::_unknownFlightStaysQueued()
+{
+    Station st;
+    st.lists.file(checklistRun(QStringLiteral("ref-13")));
+    QTRY_VERIFY_WITH_TIMEOUT(!st.srv.held.isEmpty(), 5000);
+    QTest::qWait(100);
+    st.srv.answer(404, R"({"error":"No report has named that flight yet."})");
+    QTest::qWait(500);
+    QCOMPARE(st.lists.waitingCount(), 1);
+    QCOMPARE(st.lists.refusedCount(), 0);
+    QMetaObject::invokeMethod(&st.lists, "_retryOutbox");
+    QTRY_VERIFY_WITH_TIMEOUT(!st.srv.held.isEmpty(), 5000);
 }

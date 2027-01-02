@@ -215,6 +215,27 @@ Rectangle {
                                "address and a code.")
                 }
 
+                QGCLabel {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    visible: !FleetConnector.enrolled && root._keptUnsent > 0
+                    color: _warnColor
+                    text: qsTr("Kept on this computer and not sent: %1 checklist(s), %2 flight report(s), %3 flight log(s). " +
+                               "They are sent only if you enroll with the same server again and it accepts your earlier sign-in.")
+                              .arg(FleetConnector.outboxCount).arg(FleetConnector.heldFlightReports)
+                              .arg(FleetConnector.heldFlightLogs)
+                }
+                QGCButton {
+                    text:       qsTr("Save as files")
+                    visible:    !FleetConnector.enrolled && root._keptUnsent > 0
+                    onClicked:  root.saveUnsent()
+                }
+                QGCButton {
+                    text:       qsTr("Remove them")
+                    visible:    !FleetConnector.enrolled && root._keptUnsent > 0
+                    onClicked:  root.confirmRemoveChecklists()
+                }
+
                 Field {
                     label: qsTr("RotorLab Server address")
                     text:  _address
@@ -257,7 +278,7 @@ Rectangle {
                         text:    qsTr("Enroll")
                         primary: true
                         enabled: !FleetConnector.busy && FleetConnector.codeReady(_code) && _name.trim().length > 0
-                        onClicked: FleetConnector.enroll(_address, _code, _name)
+                        onClicked: root.confirmEnroll()
                     }
                     BusyIndicator {
                         running: FleetConnector.busy
@@ -448,7 +469,8 @@ Rectangle {
                 visible: FleetConnector.enrolled &&
                          (FleetConnector.preflightTemplates.length > 0 ||
                           FleetConnector.postflightTemplates.length > 0 ||
-                          FleetConnector.outboxCount > 0)
+                          FleetConnector.outboxCount > 0 ||
+                          root._elsewhere > 0)
 
                 QGCLabel {
                     Layout.fillWidth: true
@@ -505,15 +527,52 @@ Rectangle {
                 }
                 RowLayout {
                     Layout.fillWidth: true
-                    visible: FleetConnector.outboxCount > 0
+                    visible: FleetConnector.waitingChecklists > 0
                     QGCLabel { Layout.preferredWidth: _keyWidth; wrapMode: Text.WordWrap; text: qsTr("Waiting to file"); color: _noteColor }
                     QGCLabel {
                         Layout.fillWidth: true
                         wrapMode: Text.WordWrap
                         color: _warnColor
                         text:  qsTr("%1 completed checklist(s): they will be filed when the link is back")
-                                    .arg(FleetConnector.outboxCount)
+                                    .arg(FleetConnector.waitingChecklists)
                     }
+                }
+                QGCLabel {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    visible: FleetConnector.refusedChecklists > 0
+                    color: _warnColor
+                    text: qsTr("%1 checklist(s) the server refused are kept on this computer and were not filed.")
+                              .arg(FleetConnector.refusedChecklists)
+                }
+                QGCLabel {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    visible: root._elsewhere > 0
+                    color: _warnColor
+                    text: qsTr("Kept on this computer and not sent: %1 checklist(s), %2 flight report(s), %3 flight log(s). " +
+                               "They are from an earlier sign-in or another server, and this server cannot take them after " +
+                               "signing in again. Save them as files to keep a copy.")
+                              .arg(FleetConnector.elsewhereChecklists).arg(FleetConnector.heldFlightReports)
+                              .arg(FleetConnector.heldFlightLogs)
+                }
+                QGCButton {
+                    text:       qsTr("Save as files")
+                    visible:    root._elsewhere > 0
+                    onClicked:  root.saveUnsent()
+                }
+                QGCButton {
+                    text:       qsTr("Remove them")
+                    visible:    root._elsewhere > 0
+                    onClicked:  root.confirmRemoveChecklists()
+                }
+                QGCLabel {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    visible: FleetConnector.droppedChecklists > 0
+                    color: _warnColor
+                    text: qsTr("Too many checklists were held: the oldest %1 were dropped and will not be filed.")
+                              .arg(FleetConnector.droppedChecklists)
                 }
             }
 
@@ -669,13 +728,162 @@ Rectangle {
 
     // Disconnect is local only. An operator who expects it to remove the
     // station from the Fleet Server will otherwise think it failed.
+    readonly property int _elsewhere:  FleetConnector.elsewhereChecklists + FleetConnector.heldFlightReports + FleetConnector.heldFlightLogs
+    readonly property int _keptUnsent: FleetConnector.outboxCount + FleetConnector.heldFlightReports + FleetConnector.heldFlightLogs
+
     function confirmDisconnect() {
-        mainWindow.showMessageDialog(
-            qsTr("Disconnect from the RotorLab Server (Fleet Server role)?"),
-            qsTr("This forgets the token and all Fleet data cached on this computer. It does not " +
-                 "remove the station from the server; your operator " +
-                 "revokes it there. You will need a new enrollment code to reconnect."),
-            Dialog.Cancel | Dialog.Ok,
+        var reports = FleetConnector.unsentFlightReports()
+        if (FleetConnector.outboxCount + reports + FleetConnector.flightLogsWaiting > 0) {
+            disconnectDialog.createObject(mainWindow, { unsentReports: reports }).open()
+            return
+        }
+        ask(qsTr("Disconnect?"),
+            qsTr("Disconnect from the RotorLab Server (Fleet Server role)?") + "\n\n" + _disconnectText,
             function() { FleetConnector.disconnectFromServer() })
+    }
+
+    // Radio button with a visible focus frame.
+    component Choice: QGCRadioButton {
+        Rectangle {
+            anchors.fill:   parent
+            color:          "transparent"
+            border.width:   2
+            border.color:   parent.textColor
+            visible:        parent.activeFocus
+        }
+    }
+
+    readonly property string _disconnectText: qsTr("This forgets the token and the Fleet data cached on this computer. It does not " +
+                                                   "remove the station from the server; your operator " +
+                                                   "revokes it there. You will need a new enrollment code to reconnect.")
+
+    // Dialog body width, never wider than the window.
+    readonly property real _dialogWidth: Math.min(ScreenTools.defaultFontPixelWidth * 45,
+                                                  mainWindow.width - ScreenTools.defaultFontPixelHeight * 6)
+
+    function ask(title, text, acceptFunction) {
+        askDialog.createObject(mainWindow, { title: title, text: text, acceptFunction: acceptFunction }).open()
+    }
+
+    Component {
+        id: askDialog
+
+        QGCPopupDialog {
+            property alias  text:           _body.text
+            property var    acceptFunction: null
+
+            buttons:            Dialog.Cancel | Dialog.Ok
+            keyboardButtons:    true
+            onAccepted:         if (acceptFunction) acceptFunction()
+
+            ColumnLayout {
+                QGCLabel {
+                    id:                     _body
+                    Layout.preferredWidth:  root._dialogWidth
+                    wrapMode:               Text.WordWrap
+                }
+            }
+        }
+    }
+
+    function confirmEnroll() {
+        if (root._keptUnsent === 0) {
+            FleetConnector.enroll(_address, _code, _name)
+            return
+        }
+        ask(qsTr("Enroll again?"),
+            qsTr("Not sent yet: %1 checklist(s), %2 flight report(s), %3 flight log(s). They are sent only to the same " +
+                 "server, and only if it accepts your earlier sign-in. If it cannot, they stay here and you can save " +
+                 "them as files.")
+                .arg(FleetConnector.outboxCount).arg(FleetConnector.heldFlightReports).arg(FleetConnector.heldFlightLogs),
+            function() { FleetConnector.enroll(_address, _code, _name) })
+    }
+
+    function saveUnsent() {
+        var folder = FleetConnector.saveUnsentAsFiles()
+        mainWindow.showMessageDialog(
+            qsTr("Save as files"),
+            folder.length > 0 ? qsTr("Saved to %1. Nothing was removed.").arg(folder)
+                              : qsTr("Not everything could be saved. Nothing was removed."),
+            Dialog.Ok)
+    }
+
+    function confirmRemoveChecklists() {
+        ask(qsTr("Remove unsent?"),
+            qsTr("The checklists, flight reports and upload list that have not been sent are deleted from this computer " +
+                 "and will not be sent. Log files stay on this computer."),
+            function() { FleetConnector.removeElsewhereChecklists() })
+    }
+
+    Component {
+        id: disconnectDialog
+
+        QGCPopupDialog {
+            id:                 dialog
+            property int unsentReports: 0
+
+            title:              qsTr("Disconnect?")
+            buttons:            Dialog.Cancel | Dialog.Ok
+            keyboardButtons:    true
+
+            readonly property bool canSend: FleetConnector.state === _stConnected
+
+            onOpened: (canSend ? sendFirst : keepThem).forceActiveFocus(Qt.TabFocusReason)
+
+            onAccepted: {
+                if (sendFirst.checked) {
+                    FleetConnector.sendUnsentNow()
+                } else {
+                    FleetConnector.disconnectFromServer(removeThem.checked)
+                }
+            }
+
+            ColumnLayout {
+                spacing: ScreenTools.defaultFontPixelHeight / 2
+
+                QGCLabel {
+                    Layout.preferredWidth:  root._dialogWidth
+                    wrapMode:               Text.WordWrap
+                    text:                   qsTr("Disconnect from the RotorLab Server (Fleet Server role)?") + "\n\n" + _disconnectText
+                }
+                QGCLabel {
+                    Layout.preferredWidth:  root._dialogWidth
+                    wrapMode:               Text.WordWrap
+                    // Includes the held items.
+                    text:                   qsTr("Not sent yet: %1 checklist(s), %2 flight report(s), %3 flight log(s).")
+                                                .arg(FleetConnector.outboxCount)
+                                                .arg(unsentReports + FleetConnector.heldFlightReports)
+                                                .arg(FleetConnector.flightLogsWaiting + FleetConnector.heldFlightLogs)
+                }
+                Choice {
+                    id:         sendFirst
+                    text:       qsTr("Send them first (stay connected)")
+                    visible:    canSend
+                    checked:    canSend
+                    Keys.onReturnPressed: { checked = true; dialog._accept() }
+                    Keys.onEnterPressed:  { checked = true; dialog._accept() }
+                }
+                Choice {
+                    id:         keepThem
+                    text:       qsTr("Disconnect and keep them on this computer")
+                    checked:    !canSend
+                    Keys.onReturnPressed: { checked = true; dialog._accept() }
+                    Keys.onEnterPressed:  { checked = true; dialog._accept() }
+                }
+                Choice {
+                    id:         removeThem
+                    text:       qsTr("Disconnect and remove them")
+                    // Enter selects and moves to Ok.
+                    Keys.onReturnPressed: { checked = true; dialog.focusOk() }
+                    Keys.onEnterPressed:  { checked = true; dialog.focusOk() }
+                }
+                QGCLabel {
+                    Layout.preferredWidth:  root._dialogWidth
+                    wrapMode:               Text.WordWrap
+                    text:                   qsTr("After Disconnect, what is kept is sent only if you enroll with the same server again and it " +
+                                                 "accepts your earlier sign-in. Send first when you can. Log files stay on this computer either way.")
+                }
+            }
+        }
     }
 }
